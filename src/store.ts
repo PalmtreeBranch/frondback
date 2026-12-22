@@ -1,0 +1,341 @@
+import type { Sql } from "./db.ts";
+import type { Identity } from "./crypto.ts";
+import { hashToken, randomToken } from "./crypto.ts";
+
+export const STATUSES = ["open", "planned", "in_progress", "done", "declined"] as const;
+export type Status = (typeof STATUSES)[number];
+export type Kind = "bug" | "idea";
+
+export type LogLine = { level: string; message: string; at: string };
+export type Context = {
+  page?: string;
+  browser?: string;
+  screen?: string;
+  language?: string;
+  version?: string;
+  logs?: LogLine[];
+};
+export type Proposal = { status?: Status; reply?: string; duplicate_of?: number; reason?: string };
+
+export type Person = { id: string; email: string | null; name: string | null; verified_at: Date | null };
+
+/** Everything the public board may show. Reports, contact details and context never appear here. */
+export type PublicIdea = {
+  number: number;
+  title: string;
+  body: string;
+  status: Status;
+  public_name: string | null;
+  created_at: Date;
+  votes: number;
+  voted: boolean;
+};
+
+export type Item = {
+  id: string;
+  number: number;
+  kind: Kind;
+  title: string;
+  body: string;
+  status: Status;
+  person_id: string | null;
+  public_name: string | null;
+  verified: boolean;
+  confirmed: boolean;
+  hidden: boolean;
+  context: Context;
+  labels: string[];
+  pr_url: string | null;
+  proposal: Proposal | null;
+  merged_into: string | null;
+  merged_number: number | null;
+  created_at: Date;
+  votes: number;
+  email: string | null;
+  name: string | null;
+  has_screenshot: boolean;
+};
+
+export type Message = { id: string; kind: "reply" | "note"; author: "owner" | "agent"; body: string; created_at: Date };
+export type Screenshot = { mime: string; data: Buffer };
+
+const isPublic = (sql: Sql) => sql`i.kind = 'idea' and i.confirmed and not i.hidden and i.merged_into is null`;
+
+export class Store {
+  constructor(private sql: Sql) {}
+
+  async ping() {
+    await this.sql`select 1`;
+  }
+
+  // People
+
+  async personByEmail(email: string, options: { verified: boolean }): Promise<Person> {
+    const verifiedAt = options.verified ? new Date() : null;
+    const [person] = await this.sql<Person[]>`
+      insert into frondback.people (email, verified_at) values (${email}, ${verifiedAt})
+      on conflict (email) do update
+        set verified_at = coalesce(frondback.people.verified_at, excluded.verified_at)
+      returning id, email, name, verified_at`;
+    return person!;
+  }
+
+  /** Your backend vouched for this user, so their email counts as verified. */
+  async personByIdentity(identity: Identity): Promise<Person> {
+    return this.sql.begin(async (tx) => {
+      await tx`select pg_advisory_xact_lock(hashtext(${identity.id}))`;
+      const [known] = await tx<Person[]>`
+        update frondback.people p set
+          name = coalesce(${identity.name}, name),
+          email = case
+            when ${identity.email}::text is null
+              or exists (select 1 from frondback.people o where o.email = ${identity.email} and o.id <> p.id) then email
+            else ${identity.email} end
+        where external_id = ${identity.id} returning id, email, name, verified_at`;
+      if (known) return known;
+      const [person] = await tx<Person[]>`
+        insert into frondback.people (email, external_id, name, verified_at)
+        values (${identity.email}, ${identity.id}, ${identity.name}, now())
+        on conflict (email) do update set
+          external_id = coalesce(frondback.people.external_id, excluded.external_id),
+          name = coalesce(excluded.name, frondback.people.name),
+          verified_at = coalesce(frondback.people.verified_at, now())
+        returning id, email, name, verified_at`;
+      return person!;
+    }) as Promise<Person>;
+  }
+
+  /** Removes the person, their votes and everything they submitted. */
+  async deletePerson(id: string) {
+    await this.sql.begin(async (tx) => {
+      await tx`delete from frondback.links where email = (select email from frondback.people where id = ${id})`;
+      await tx`delete from frondback.items where person_id = ${id}`;
+      await tx`delete from frondback.people where id = ${id}`;
+    });
+  }
+
+  // Items
+
+  async createItem(input: {
+    kind: Kind;
+    title: string;
+    body: string;
+    person: Person | null;
+    publicName: string | null;
+    verified: boolean;
+    confirmed: boolean;
+    context: Context;
+    screenshot: Screenshot | null;
+  }): Promise<{ id: string; number: number }> {
+    return this.sql.begin(async (tx) => {
+      const [item] = await tx<{ id: string; number: number }[]>`
+        insert into frondback.items (kind, title, body, person_id, public_name, verified, confirmed, context)
+        values (${input.kind}, ${input.title}, ${input.body}, ${input.person?.id ?? null}, ${input.publicName},
+                ${input.verified}, ${input.confirmed}, ${tx.json(input.context as never)})
+        returning id, number`;
+      if (input.screenshot) {
+        await tx`insert into frondback.screenshots (item_id, mime, data)
+          values (${item!.id}, ${input.screenshot.mime}, ${input.screenshot.data})`;
+      }
+      if (input.kind === "idea" && input.confirmed && input.person) {
+        await tx`insert into frondback.votes (item_id, person_id) values (${item!.id}, ${input.person.id})`;
+      }
+      return item!;
+    }) as Promise<{ id: string; number: number }>;
+  }
+
+  async publishIdea(itemId: string, personId: string): Promise<number | null> {
+    return this.sql.begin(async (tx) => {
+      const [item] = await tx<{ number: number }[]>`
+        update frondback.items set confirmed = true, verified = true, updated_at = now()
+        where id = ${itemId} and person_id = ${personId} returning number`;
+      if (!item) return null;
+      await tx`insert into frondback.votes (item_id, person_id) values (${itemId}, ${personId}) on conflict do nothing`;
+      return item.number;
+    }) as Promise<number | null>;
+  }
+
+  async publicIdeas(options: {
+    status: Status;
+    sort: "top" | "new";
+    viewer: string | null;
+    limit: number;
+    offset: number;
+  }): Promise<PublicIdea[]> {
+    const { sql } = this;
+    return sql<PublicIdea[]>`
+      select i.number, i.title, i.body, i.status, i.public_name, i.created_at,
+        count(v.person_id)::int as votes,
+        coalesce(bool_or(v.person_id = ${options.viewer}::uuid), false) as voted
+      from frondback.items i left join frondback.votes v on v.item_id = i.id
+      where ${isPublic(sql)} and i.status = ${options.status}
+      group by i.id
+      order by ${options.sort === "top" ? sql`votes desc, i.created_at desc` : sql`i.created_at desc`}
+      limit ${options.limit} offset ${options.offset}`;
+  }
+
+  async publicCounts(): Promise<Record<Status, number>> {
+    const rows = await this.sql<{ status: Status; n: number }[]>`
+      select i.status, count(*)::int as n from frondback.items i where ${isPublic(this.sql)} group by i.status`;
+    const counts = { open: 0, planned: 0, in_progress: 0, done: 0, declined: 0 };
+    for (const row of rows) counts[row.status] = row.n;
+    return counts;
+  }
+
+  async publicIdea(number: number, viewer: string | null): Promise<(PublicIdea & { replies: Message[] }) | null> {
+    const [idea] = await this.sql<(PublicIdea & { id: string })[]>`
+      select i.id, i.number, i.title, i.body, i.status, i.public_name, i.created_at,
+        count(v.person_id)::int as votes,
+        coalesce(bool_or(v.person_id = ${viewer}::uuid), false) as voted
+      from frondback.items i left join frondback.votes v on v.item_id = i.id
+      where ${isPublic(this.sql)} and i.number = ${number} group by i.id`;
+    if (!idea) return null;
+    const { id, ...rest } = idea;
+    return { ...rest, replies: await this.messages(id, "reply") };
+  }
+
+  /** The public idea a merged one now lives in, for redirecting old links. */
+  async mergeTarget(number: number): Promise<number | null> {
+    const [row] = await this.sql<{ number: number }[]>`
+      select i.number from frondback.items old join frondback.items i on i.id = old.merged_into
+      where old.number = ${number} and old.kind = 'idea' and old.confirmed and not old.hidden and ${isPublic(this.sql)}`;
+    return row?.number ?? null;
+  }
+
+  async toggleVote(number: number, personId: string): Promise<boolean> {
+    return this.sql.begin(async (tx) => {
+      const [item] = await tx<{ id: string }[]>`
+        select i.id from frondback.items i where i.number = ${number} and ${isPublic(tx as never)}`;
+      if (!item) return false;
+      const removed = await tx`delete from frondback.votes where item_id = ${item.id} and person_id = ${personId}`;
+      if (!removed.count) {
+        await tx`insert into frondback.votes (item_id, person_id) values (${item.id}, ${personId}) on conflict do nothing`;
+      }
+      return true;
+    }) as Promise<boolean>;
+  }
+
+  async items(filter: { kind?: Kind; statuses?: Status[]; search?: string; limit: number; offset: number }): Promise<Item[]> {
+    const { sql } = this;
+    const pattern = filter.search ? `%${filter.search.replace(/[\\%_]/g, "\\$&")}%` : null;
+    return sql<Item[]>`
+      ${this.itemSelect()}
+      where i.merged_into is null
+        ${filter.kind ? sql`and i.kind = ${filter.kind}` : sql``}
+        ${filter.statuses ? sql`and i.status in ${sql(filter.statuses)}` : sql``}
+        ${pattern ? sql`and (i.title ilike ${pattern} or i.body ilike ${pattern} or p.email ilike ${pattern} or i.labels::text ilike ${pattern})` : sql``}
+      order by i.created_at desc limit ${filter.limit} offset ${filter.offset}`;
+  }
+
+  async item(number: number): Promise<Item | null> {
+    const [item] = await this.sql<Item[]>`${this.itemSelect()} where i.number = ${number}`;
+    return item ?? null;
+  }
+
+  private itemSelect() {
+    return this.sql`
+      select i.*, p.email, p.name,
+        (select m.number from frondback.items m where m.id = i.merged_into) as merged_number,
+        (select count(*)::int from frondback.votes v where v.item_id = i.id) as votes,
+        exists (select 1 from frondback.screenshots s where s.item_id = i.id) as has_screenshot
+      from frondback.items i left join frondback.people p on p.id = i.person_id`;
+  }
+
+  async screenshot(number: number): Promise<Screenshot | null> {
+    const [row] = await this.sql<Screenshot[]>`
+      select s.mime, s.data from frondback.screenshots s
+      join frondback.items i on i.id = s.item_id where i.number = ${number}`;
+    return row ?? null;
+  }
+
+  async messages(itemId: string, kind?: "reply" | "note"): Promise<Message[]> {
+    return this.sql<Message[]>`
+      select id, kind, author, body, created_at from frondback.messages
+      where item_id = ${itemId} ${kind ? this.sql`and kind = ${kind}` : this.sql``} order by created_at`;
+  }
+
+  async addMessage(itemId: string, kind: "reply" | "note", author: "owner" | "agent", body: string) {
+    await this.sql`insert into frondback.messages (item_id, kind, author, body) values (${itemId}, ${kind}, ${author}, ${body})`;
+  }
+
+  async setStatus(itemId: string, status: Status) {
+    await this.sql`update frondback.items set status = ${status}, updated_at = now() where id = ${itemId}`;
+  }
+
+  async setHidden(itemId: string, hidden: boolean) {
+    await this.sql`update frondback.items set hidden = ${hidden}, updated_at = now() where id = ${itemId}`;
+  }
+
+  async setLabels(itemId: string, labels: string[]) {
+    await this.sql`update frondback.items set updated_at = now(),
+      labels = array(select jsonb_array_elements_text(${this.sql.json(labels)}))
+      where id = ${itemId}`;
+  }
+
+  async setPullRequest(itemId: string, url: string | null) {
+    await this.sql`update frondback.items set pr_url = ${url}, updated_at = now() where id = ${itemId}`;
+  }
+
+  async setProposal(itemId: string, proposal: Proposal | null) {
+    await this.sql`update frondback.items set updated_at = now(),
+      proposal = ${proposal ? this.sql.json(proposal as never) : null} where id = ${itemId}`;
+  }
+
+  /** Moves votes to the item being kept. Returns false when the merge makes no sense. */
+  async merge(from: Item, into: Item): Promise<boolean> {
+    if (from.id === into.id || from.kind !== into.kind || into.merged_into || from.merged_into) return false;
+    await this.sql.begin(async (tx) => {
+      await tx`insert into frondback.votes (item_id, person_id)
+        select ${into.id}, person_id from frondback.votes where item_id = ${from.id} on conflict do nothing`;
+      await tx`update frondback.items set merged_into = ${into.id}, proposal = null, updated_at = now() where id = ${from.id}`;
+      await tx`update frondback.items set merged_into = ${into.id} where merged_into = ${from.id}`;
+    });
+    return true;
+  }
+
+  async deleteItem(itemId: string) {
+    await this.sql`delete from frondback.items where id = ${itemId}`;
+  }
+
+  // One-time links
+
+  async createLink(input: { purpose: "sign_in" | "publish"; email: string; itemId?: string; next?: string; minutes: number }) {
+    const token = randomToken();
+    await this.sql`delete from frondback.links where expires_at < now()`;
+    await this.sql`
+      insert into frondback.links (token_hash, purpose, email, item_id, next, expires_at)
+      values (${hashToken(token)}, ${input.purpose}, ${input.email}, ${input.itemId ?? null}, ${input.next ?? null},
+              now() + make_interval(mins => ${input.minutes}))`;
+    return token;
+  }
+
+  /** Looks at a link without using it up. */
+  async linkPurpose(token: string): Promise<"sign_in" | "publish" | null> {
+    const [link] = await this.sql<{ purpose: "sign_in" | "publish" }[]>`
+      select purpose from frondback.links where token_hash = ${hashToken(token)} and expires_at > now()`;
+    return link?.purpose ?? null;
+  }
+
+  async useLink(token: string) {
+    const [link] = await this.sql<
+      { purpose: "sign_in" | "publish"; email: string; item_id: string | null; next: string | null }[]
+    >`delete from frondback.links where token_hash = ${hashToken(token)} and expires_at > now()
+      returning purpose, email, item_id, next`;
+    return link ?? null;
+  }
+
+  // Limits
+
+  /** Counts one use of the key and says whether it is still within the limit. */
+  async allow(key: string, max: number, minutes: number): Promise<boolean> {
+    const [row] = await this.sql<{ count: number }[]>`
+      insert into frondback.limits as l (key, count, resets_at)
+      values (${key}, 1, now() + make_interval(mins => ${minutes}))
+      on conflict (key) do update set
+        count = case when l.resets_at < now() then 1 else l.count + 1 end,
+        resets_at = case when l.resets_at < now() then excluded.resets_at else l.resets_at end
+      returning count`;
+    if (Math.random() < 0.01) await this.sql`delete from frondback.limits where resets_at < now()`;
+    return row!.count <= max;
+  }
+}

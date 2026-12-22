@@ -1,0 +1,350 @@
+import type { Item, Kind, Message, Status } from "../store.ts";
+import { STATUSES } from "../store.ts";
+import { Layout, Notice, Paragraphs, statusLabel, When, type Page } from "./shared.tsx";
+
+const who = (item: Item) => item.name || item.email || "Anonymous";
+
+export function InboxPage(props: {
+  page: Page;
+  items: Item[];
+  kind?: Kind;
+  view: "active" | "closed";
+  search: string;
+  pageNumber: number;
+  hasMore: boolean;
+  notice?: string;
+}) {
+  const { page, items, kind, view, search, pageNumber, hasMore } = props;
+  const href = (next: Record<string, string | undefined>) => {
+    const query = new URLSearchParams();
+    for (const [key, value] of Object.entries({ kind, view: view === "active" ? undefined : view, q: search, ...next })) {
+      if (value) query.set(key, value);
+    }
+    const text = query.toString();
+    return text ? `/inbox?${text}` : "/inbox";
+  };
+  return (
+    <Layout page={page} section="inbox" title={`Inbox | ${page.config.name} feedback`}>
+      <h1 class="page-title">Inbox</h1>
+      {props.notice ? <Notice>{props.notice}</Notice> : null}
+      <div class="filters">
+        <nav aria-label="Type" class="tabs">
+          <a href={href({ kind: undefined })} aria-current={!kind ? "page" : undefined}>
+            Everything
+          </a>
+          <a href={href({ kind: "bug" })} aria-current={kind === "bug" ? "page" : undefined}>
+            Bugs
+          </a>
+          <a href={href({ kind: "idea" })} aria-current={kind === "idea" ? "page" : undefined}>
+            Ideas
+          </a>
+        </nav>
+        <nav aria-label="State" class="tabs quiet">
+          <a href={href({ view: undefined })} aria-current={view === "active" ? "true" : undefined}>
+            To do
+          </a>
+          <a href={href({ view: "closed" })} aria-current={view === "closed" ? "true" : undefined}>
+            Closed
+          </a>
+        </nav>
+      </div>
+      <form class="search" method="get" action="/inbox">
+        {kind ? <input type="hidden" name="kind" value={kind} /> : null}
+        {view === "closed" ? <input type="hidden" name="view" value="closed" /> : null}
+        <label class="visually-hidden" for="q">
+          Search the inbox
+        </label>
+        <input id="q" name="q" type="search" value={search} placeholder="Search text, email or label" />
+        <button class="button secondary" type="submit">
+          Search
+        </button>
+      </form>
+      {items.length ? (
+        <ul class="rows">
+          {items.map((item) => (
+            <li>
+              <a class="row" href={`/inbox/${item.number}`}>
+                <span class="kind" data-kind={item.kind}>
+                  {item.kind === "bug" ? "Bug" : "Idea"}
+                </span>
+                <span class="row-main">
+                  <strong>{item.title}</strong>
+                  <span class="meta">
+                    <span>{who(item)}</span>
+                    <When date={item.created_at} />
+                    {item.kind === "idea" ? <span>{item.votes === 1 ? "1 vote" : `${item.votes} votes`}</span> : null}
+                    {!item.confirmed ? <span>Waiting for email confirmation</span> : null}
+                    {item.hidden ? <span>Hidden</span> : null}
+                    {item.pr_url ? <span>Has a pull request</span> : null}
+                    {item.labels.map((label) => (
+                      <span class="label">{label}</span>
+                    ))}
+                  </span>
+                </span>
+                {item.proposal ? <span class="flag">Needs your yes</span> : null}
+                <span class="status" data-status={item.status}>
+                  {statusLabel(item.status, item.kind)}
+                </span>
+              </a>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div class="empty">
+          <h2>{search ? "No matches" : view === "closed" ? "Nothing closed yet" : "All clear"}</h2>
+          <p>{search ? "Try fewer words." : view === "closed" ? "Finished and declined items end up here." : "New feedback lands here, and you get an email."}</p>
+        </div>
+      )}
+      {pageNumber > 1 || hasMore ? (
+        <nav class="pager" aria-label="Pages">
+          {pageNumber > 1 ? <a href={href({ page: String(pageNumber - 1) })}>Previous</a> : <span></span>}
+          {hasMore ? <a href={href({ page: String(pageNumber + 1) })}>Next</a> : null}
+        </nav>
+      ) : null}
+    </Layout>
+  );
+}
+
+const Proposal = ({ item }: { item: Item }) => {
+  const proposal = item.proposal!;
+  return (
+    <section class="proposal" aria-labelledby="proposal">
+      <h2 id="proposal">Your agent suggests</h2>
+      {proposal.reason ? <Paragraphs text={proposal.reason} /> : null}
+      <form method="post" action={`/inbox/${item.number}/proposal`} class="form">
+        {proposal.duplicate_of ? (
+          <p>
+            Merge into <a href={`/inbox/${proposal.duplicate_of}`}>#{proposal.duplicate_of}</a>
+          </p>
+        ) : null}
+        {proposal.status ? (
+          <p>
+            Change status to <strong>{statusLabel(proposal.status, item.kind)}</strong>
+          </p>
+        ) : null}
+        {proposal.reply ? (
+          <label>
+            {item.kind === "idea" ? "Public reply" : "Reply by email"}
+            <textarea name="reply" rows={5} maxlength={5000}>
+              {proposal.reply}
+            </textarea>
+          </label>
+        ) : null}
+        <div class="actions">
+          <button class="button" type="submit" name="action" value="approve">
+            Approve
+          </button>
+          <button class="button secondary" type="submit" name="action" value="dismiss">
+            Dismiss
+          </button>
+        </div>
+      </form>
+    </section>
+  );
+};
+
+export function ItemPage({ page, item, messages, notice, error }: { page: Page; item: Item; messages: Message[]; notice?: string; error?: string }) {
+  const action = `/inbox/${item.number}`;
+  const { context } = item;
+  const canReply = item.kind === "idea" ? item.confirmed && !item.hidden : Boolean(item.email);
+  return (
+    <Layout page={page} section="inbox" title={`#${item.number} ${item.title}`}>
+      <a class="back" href="/inbox">
+        Inbox
+      </a>
+      {notice ? <Notice>{notice}</Notice> : null}
+      {error ? <Notice tone="error">{error}</Notice> : null}
+      <div class="detail">
+        <div class="detail-main">
+          <header>
+            <p class="meta">
+              <span class="kind" data-kind={item.kind}>
+                {item.kind === "bug" ? "Bug" : "Idea"}
+              </span>
+              <span>#{item.number}</span>
+              <span>{who(item)}</span>
+              {item.verified ? null : <span>Not verified</span>}
+              <When date={item.created_at} />
+            </p>
+            <h1>{item.title}</h1>
+          </header>
+          {item.merged_number ? (
+            <Notice>
+              Merged into <a href={`/inbox/${item.merged_number}`}>#{item.merged_number}</a>
+            </Notice>
+          ) : null}
+          <Paragraphs text={item.body} />
+          {item.has_screenshot ? (
+            <a class="shot" href={`${action}/screenshot`}>
+              <img src={`${action}/screenshot`} alt="Screenshot sent with this report" />
+            </a>
+          ) : null}
+          {item.proposal ? <Proposal item={item} /> : null}
+          {context.logs?.length ? (
+            <section>
+              <h2>Console errors</h2>
+              <ol class="logs">
+                {context.logs.map((line) => (
+                  <li>
+                    <code>{line.message}</code>
+                  </li>
+                ))}
+              </ol>
+            </section>
+          ) : null}
+          {messages.length ? (
+            <section>
+              <h2>History</h2>
+              {messages.map((message) => (
+                <div class="reply" data-kind={message.kind}>
+                  <p class="meta">
+                    <strong>{message.kind === "reply" ? "Reply" : message.author === "agent" ? "Note from your agent" : "Private note"}</strong>
+                    <When date={message.created_at} />
+                  </p>
+                  <Paragraphs text={message.body} />
+                </div>
+              ))}
+            </section>
+          ) : null}
+          <section>
+            <h2>{canReply ? "Reply" : "Private note"}</h2>
+            <form method="post" action={`${action}/message`} class="form">
+              <label>
+                <span class="hint">
+                  {!canReply
+                    ? item.kind === "bug"
+                      ? "There is no email address to reply to, so this stays private."
+                      : "This idea isn't on the board, so this stays private."
+                    : item.kind === "idea"
+                      ? "A reply shows on the public board and is emailed to the person who posted."
+                      : "A reply is emailed to the person who reported this."}
+                </span>
+                <textarea name="body" rows={4} required maxlength={5000} aria-label="Message"></textarea>
+              </label>
+              <div class="actions">
+                {canReply ? (
+                  <button class="button" type="submit" name="kind" value="reply">
+                    Send reply
+                  </button>
+                ) : null}
+                <button class={canReply ? "button secondary" : "button"} type="submit" name="kind" value="note">
+                  Save private note
+                </button>
+              </div>
+            </form>
+          </section>
+        </div>
+        <aside class="detail-side">
+          <form method="post" action={`${action}/status`} class="form">
+            <label>
+              Status
+              <select name="status">
+                {STATUSES.map((status: Status) => (
+                  <option value={status} selected={status === item.status}>
+                    {statusLabel(status, item.kind)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <button class="button secondary" type="submit">
+              Save status
+            </button>
+          </form>
+          <form method="post" action={`${action}/labels`} class="form">
+            <label>
+              <span>
+                Labels <small>Separate with commas</small>
+              </span>
+              <input name="labels" value={item.labels.join(", ")} maxlength={300} autocomplete="off" />
+            </label>
+            <button class="button secondary" type="submit">
+              Save labels
+            </button>
+          </form>
+          <div class="form">
+            <span>Hand it to your agent</span>
+            <button
+              class="button secondary"
+              type="button"
+              data-copy={`Use the frondback skill to work on feedback item ${item.number}.`}
+            >
+              Copy prompt
+            </button>
+          </div>
+          <dl class="facts">
+            {item.pr_url ? (
+              <>
+                <dt>Pull request</dt>
+                <dd>
+                  <a href={item.pr_url} rel="noreferrer">
+                    {item.pr_url.replace(/^https:\/\/(www\.)?/, "")}
+                  </a>
+                </dd>
+              </>
+            ) : null}
+            {item.email ? (
+              <>
+                <dt>Email</dt>
+                <dd>{item.email}</dd>
+              </>
+            ) : null}
+            {context.page ? (
+              <>
+                <dt>Page</dt>
+                <dd>
+                  <a href={context.page} rel="noreferrer">
+                    {context.page}
+                  </a>
+                </dd>
+              </>
+            ) : null}
+            {(["browser", "screen", "language", "version"] as const).map((key) =>
+              context[key] ? (
+                <>
+                  <dt>{key[0]!.toUpperCase() + key.slice(1)}</dt>
+                  <dd>{context[key]}</dd>
+                </>
+              ) : null,
+            )}
+          </dl>
+          {item.kind === "idea" && item.confirmed && !item.merged_number ? (
+            <form method="post" action={`${action}/hidden`} class="form">
+              <input type="hidden" name="hidden" value={item.hidden ? "0" : "1"} />
+              <button class="button secondary" type="submit">
+                {item.hidden ? "Show on the board" : "Hide from the board"}
+              </button>
+            </form>
+          ) : null}
+          {item.merged_number ? null : (
+            <details>
+              <summary>Merge a duplicate</summary>
+              <form method="post" action={`${action}/merge`} class="form">
+                <label>
+                  Number of the item to keep
+                  <input name="into" inputmode="numeric" pattern="[0-9]+" required />
+                </label>
+                <button class="button secondary" type="submit">
+                  Merge into that one
+                </button>
+              </form>
+            </details>
+          )}
+          <details>
+            <summary>Delete</summary>
+            <form method="post" action={`${action}/delete`} class="form">
+              <p class="hint">This can't be undone.</p>
+              <button class="button danger" type="submit" name="scope" value="item">
+                Delete this item
+              </button>
+              {item.person_id ? (
+                <button class="button danger" type="submit" name="scope" value="person">
+                  Delete everything from {who(item)}
+                </button>
+              ) : null}
+            </form>
+          </details>
+        </aside>
+      </div>
+    </Layout>
+  );
+}
