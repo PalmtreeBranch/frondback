@@ -1,6 +1,6 @@
 :host {
   all: initial;
-  color-scheme: light dark;
+  color-scheme: var(--frondback-scheme, light dark);
   --fb-text: light-dark(#0b0d0c, #f2f3f2);
   --fb-surface: light-dark(#ffffff, #171918);
   --fb-muted-surface: light-dark(#f3f4f3, #222523);

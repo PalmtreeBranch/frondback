@@ -55,7 +55,7 @@ On every page except the private ones, using the framework's own way to add a sc
 | `data-ask-on-error` | Offers a report after an error nobody caught, once a day at most |
 | `data-version` | The product's release or commit, sent with bugs and comments |
 
-Match the product's look from its own CSS. All four are optional:
+Match the product's look from its own CSS. All of it is optional:
 
 ```css
 :root {
@@ -63,6 +63,8 @@ Match the product's look from its own CSS. All four are optional:
   --frondback-on-accent: #ffffff;
   --frondback-font: "Your font", sans-serif;
 }
+/* If people can switch theme in the product, follow it. Leave out data-theme then. */
+[data-theme="dark"] { --frondback-scheme: dark; }
 /* Lifts the button above a bar fixed to the bottom of a page. */
 body:has(.action-bar) { --frondback-bottom: 96px; }
 ```
