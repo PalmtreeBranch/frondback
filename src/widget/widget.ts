@@ -73,8 +73,10 @@ class Floating {
     return kind === "bug" || kind === "idea" || kind === "comment" ? { kind } : {};
   }
 
+  /** Nothing floats over a product unless it asks for it. */
   private showLauncher(show: boolean) {
-    this.launcher.hidden = !show || option("launcher") === "none";
+    const launcher = option("launcher");
+    this.launcher.hidden = !show || (launcher !== "button" && launcher !== "icon");
   }
 
   /** Some frameworks replace the body's children when moving between pages. */

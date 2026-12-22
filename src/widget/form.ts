@@ -59,7 +59,7 @@ export class FeedbackForm {
         <label class="hidden" aria-hidden="true">Leave this empty<input name="website" tabindex="-1" autocomplete="off"></label>
         <details><summary>What gets sent with this</summary><div class="context"></div></details>
         <p class="error" role="alert" hidden></p>
-        <footer><button class="primary" type="submit"></button><p class="hint"></p></footer>
+        <footer><button class="primary" type="submit"></button><p class="hint"><span class="team"></span><span class="board">Goes on the <a target="_blank" rel="noopener">public board</a>.</span></p></footer>
       </form>
       <div class="done" hidden>
         <svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path d="M7 17l6 6L25 9" pathLength="1" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -69,6 +69,8 @@ export class FeedbackForm {
     this.form = box.querySelector("form")!;
     this.done = box.querySelector(".done")!;
     this.one<HTMLAnchorElement>(".done a").href = settings.url;
+    this.one<HTMLAnchorElement>(".board a").href = settings.url;
+    this.one(".team").textContent = `Only the ${settings.name} team sees this.`;
 
     box.addEventListener("click", (event) => {
       const act = (event.target as Element).closest<HTMLElement>("[data-act]")?.dataset.act;
@@ -139,7 +141,8 @@ export class FeedbackForm {
     this.one("h2").textContent = title || (fixed ? copy.title : "Send feedback");
     this.one(".body-label").textContent = copy.label;
     this.field("body").placeholder = copy.placeholder;
-    this.one(".hint").textContent = kind === "idea" ? "Goes on the public board." : `Only the ${settings.name} team sees this.`;
+    this.one(".board").hidden = kind !== "idea";
+    this.one(".team").hidden = kind === "idea";
     this.one("form .primary").textContent = copy.submit;
     this.one(".email").hidden = this.signedIn;
     this.one(".email small").textContent = kind === "idea" ? "Never shown. We send a link to confirm." : "Optional, for a reply";

@@ -66,7 +66,7 @@ export const HomePage = ({ server, form, error }: { server: Server; form: StartF
       <dl>
         <div>
           <dt>Put it where it fits</dt>
-          <dd>A floating button, a form in your settings, your own link, a question after a key moment, or a prompt when something breaks.</dd>
+          <dd>Nothing shows until you place it. Open it from your own button, put the form in your settings, or ask when something breaks.</dd>
         </div>
         <div>
           <dt>Bugs stay private, ideas go public</dt>

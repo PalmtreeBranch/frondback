@@ -92,6 +92,8 @@ button:disabled { opacity: 0.6; cursor: default; }
 figure { width: 100%; }
 figure img { display: block; width: auto; max-width: 100%; max-height: 180px; border: 1px solid var(--fb-border); border-radius: 14px; background: var(--fb-muted-surface); }
 .hint { font-size: 13px; line-height: 1.4; color: var(--fb-muted); }
+.hint a { color: inherit; text-underline-offset: 2px; }
+.hint a:hover { color: var(--fb-text); }
 .error { color: var(--fb-danger); }
 details { font-size: 13px; color: var(--fb-secondary); }
 summary { display: flex; align-items: center; gap: 10px; min-height: 28px; list-style: none; cursor: pointer; }

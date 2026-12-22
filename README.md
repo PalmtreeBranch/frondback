@@ -29,7 +29,7 @@ You need a Postgres database (version 15 or newer), somewhere to run it (Vercel 
 
 ## Put it where it fits
 
-One script gives you all of these. Use one or several.
+Nothing shows until you place it. One script makes all of these possible, and one good place is often enough.
 
 ```html
 <script src="https://feedback.example.com/widget.js" defer></script>
@@ -37,11 +37,11 @@ One script gives you all of these. Use one or several.
 
 | Where | How |
 | --- | --- |
-| A floating button | It is there once the script loads. `data-launcher="icon"` makes it smaller, `"none"` hides it |
-| Inside a page | `<frondback-form kind="idea" source="Settings"></frondback-form>` |
 | Your own button | `<button data-frondback-open="bug">Report a problem</button>` |
+| Inside a page | `<frondback-form kind="idea" source="Settings"></frondback-form>` |
 | After a moment | `Frondback.ask({ id: "first-export", title: "How was your first export?" })` |
 | When something breaks | `Frondback.ask({ id: "export-failed", error })`, or `data-ask-on-error` on the script for errors nobody caught |
+| A floating button | `data-launcher="button"` on the script, or `"icon"` for a smaller one |
 
 Questions never block the page. A person sees each one once, and at most one a day. The settings page on your install has a live example of each, and [CONNECT.md](CONNECT.md) has every option.
 

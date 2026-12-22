@@ -14,11 +14,11 @@ const Snippet = ({ code }: { code: string }) => (
 );
 
 const PLACES = [
-  ["float", "A floating button"],
-  ["inline", "Inside a page"],
   ["own", "Your own button"],
-  ["moment", "After a moment"],
+  ["inline", "Inside a page"],
   ["error", "When something breaks"],
+  ["moment", "After a moment"],
+  ["float", "A floating button"],
 ] as const;
 
 export function SettingsPage({ page, hosted, code, form, notice, error }: { page: Page; hosted: boolean; code?: string; form?: ProjectForm; notice?: string; error?: string }) {
@@ -30,7 +30,7 @@ export function SettingsPage({ page, hosted, code, form, notice, error }: { page
       page={page}
       section="settings"
       title={`Settings | ${config.name} feedback`}
-      scripts={<script src="/widget.js" data-launcher="none" defer></script>}
+      scripts={<script src="/widget.js" defer></script>}
     >
       <div class="settings">
         <h1>Settings</h1>
@@ -58,7 +58,7 @@ export function SettingsPage({ page, hosted, code, form, notice, error }: { page
 
         <section aria-labelledby="places">
           <h2 id="places">Where it shows</h2>
-          <p>Use one or several. The examples are live, so what you send lands in your inbox.</p>
+          <p>Nothing shows until you place it, and one good place is often enough. The examples are live, so what you send lands in your inbox.</p>
           <div class="group places">
             <fieldset>
               <legend class="visually-hidden">Placement</legend>
@@ -70,8 +70,8 @@ export function SettingsPage({ page, hosted, code, form, notice, error }: { page
               ))}
             </fieldset>
             <div data-place="float">
-              <p>A small button in the corner of every page. Set data-launcher to "icon" for only the mark, or "none" to hide it.</p>
-              <Snippet code={`<script src="${config.url}/widget.js" defer></script>`} />
+              <p>A small button in the corner of the pages that load the script. Set data-launcher to "icon" for only the mark.</p>
+              <Snippet code={`<script src="${config.url}/widget.js" data-launcher="button" defer></script>`} />
               <button class="button secondary" type="button" data-try="float">
                 Open it here
               </button>

@@ -16,11 +16,16 @@ Find out, without asking:
 - how a signed-in user is read on the server, if the product has accounts
 - whether it sets a Content-Security-Policy
 - pages that should never load outside scripts, such as admin, payment or account pages
+- how people send feedback today, such as a link to another feedback tool or a support address
 - the settings, profile or help page
 - where errors are shown: the error page, error boundaries and failed-action messages
-- one or two moments worth a question, such as a finished export or a first order
 
-Then tell the user in a few lines where you will put it and why. Start with the button, the error page, and one page inside the product. More can come later.
+Then pick one place and tell the user where and why:
+
+- **The product already has a feedback link or tool.** Replace that, in the same spot and with the same words. Add nothing else.
+- **It has none.** Add one quiet row or button on the settings, profile or help page.
+
+Stop there. Feedback should be easy to find for someone looking for it, and out of the way for everyone else. Name other places that could fit, such as the error page, and add them only if the user says yes. The same goes for a floating button and for questions that appear on their own.
 
 ## 2. Get the keys
 
@@ -38,7 +43,7 @@ The code works once, for an hour. Without a code, ask the user to copy the keys 
 
 ## 3. Load the script
 
-On every page except the private ones, using the framework's own way to add a script:
+Only on the pages where you place it, using the framework's own way to add a script. It shows nothing by itself:
 
 ```html
 <script src="https://feedback.example.com/widget.js" defer></script>
@@ -46,9 +51,9 @@ On every page except the private ones, using the framework's own way to add a sc
 
 | Attribute | What it does |
 | --- | --- |
-| `data-launcher` | `icon` shows only the mark until someone points at it. `none` hides the floating button |
-| `data-position` | `left` puts it in the left corner |
-| `data-label` | The text on the button. "Feedback" if left out |
+| `data-launcher` | Adds a floating button on the pages that load the script. `button` shows the mark and a label, `icon` only the mark until someone points at it. Without it, nothing floats |
+| `data-position` | `left` opens everything in the left corner |
+| `data-label` | The text on the floating button. "Feedback" if left out |
 | `data-kind` | `bug`, `idea` or `comment` opens straight to that form |
 | `data-theme` | `light` or `dark`, if the product doesn't follow the device's setting |
 | `data-identity-url` | An address on the product that returns the signed-in user, see step 5 |
@@ -89,7 +94,7 @@ Leave out `kind` to let people choose between a bug and an idea. `title-text` re
 
 Use a button, not a link. Page-loading bars and routers react to links.
 
-**After a moment.** A small question in the corner that never blocks the page:
+**After a moment,** if the user wants it. A small question in the corner that never blocks the page:
 
 ```js
 window.Frondback?.ask({
@@ -161,9 +166,9 @@ Save https://feedback.example.com/skill.md as `frondback/SKILL.md` in the produc
 
 Do these in a browser and report what you saw:
 
-1. The button shows, and a test bug with a screenshot arrives in https://feedback.example.com/inbox once the owner has signed in by email.
+1. The place you added opens the form, and a test bug with a screenshot arrives in https://feedback.example.com/inbox once the owner has signed in by email.
 2. That bug is not on the public board.
-3. Each place you added opens the form, and the inbox shows its `source`.
+3. The inbox shows the `source` of each place, and no other page shows anything new.
 4. If you added signed-in users, the form doesn't ask them for an email.
 5. The private pages load no script from https://feedback.example.com.
 
