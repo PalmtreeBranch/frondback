@@ -1,11 +1,9 @@
 import type { PropsWithChildren } from "hono/jsx";
 import type { Server } from "../config.ts";
 import { assetVersion } from "../http.ts";
-import { Notice, Shell } from "./shared.tsx";
+import { Notice, SELF_HOST, Shell } from "./shared.tsx";
 
 export type StartForm = { name: string; site: string; email: string };
-
-const SELF_HOST = "Set up Frondback for this product. Read https://raw.githubusercontent.com/PalmtreeBranch/frondback/main/SETUP.md and follow it.";
 
 const Frame = ({ server, title, description, indexable, children }: PropsWithChildren<{ server: Server; title: string; description?: string; indexable?: boolean }>) => (
   <Shell

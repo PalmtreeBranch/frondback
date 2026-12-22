@@ -1,89 +1,55 @@
 # Frondback
 
-Feedback for your product that your coding agent can fix. Open source, set up with one prompt, hosted by you.
+Feedback your coding agent can fix. Open source, set up with one prompt, on your own hosting.
 
-People report bugs and share ideas from inside your product: a small button, a form in your settings, a question after a key moment, or a prompt when something breaks. Bugs go to a private inbox with the page, the browser, the console errors and a screenshot, so your agent has what it needs to fix them. Ideas go on a public board where others can vote.
+People report bugs from inside your product. Your agent gets the page, the console errors and a screenshot, finds the cause and opens a pull request. Ideas go on a public board where others vote.
 
-![The public board, with ideas and votes](docs/board.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.webp">
+  <img src="docs/images/report-light.webp" alt="A shop's cart where the total says $NaN, next to the report the coding agent reads: the page, the exact error and a screenshot">
+</picture>
 
 ## Set it up
 
 Paste this into your coding agent, in your product's project:
 
-```
+```text
 Set up Frondback for this product. Read https://raw.githubusercontent.com/PalmtreeBranch/frondback/main/SETUP.md and follow it.
 ```
 
-It looks at your project, asks you five questions, and stops when something needs you, such as a DNS record. You can also [follow the same steps yourself](SETUP.md).
+It reads your project, asks you five things at once, deploys Frondback to your own account and adds one button to your product on a branch. When something needs you, such as a DNS record, it tells you what to enter and waits.
 
-You need a Postgres database (version 15 or newer), somewhere to run it (Vercel or Docker) and a way to send email (Resend or SMTP).
+You need Postgres 15 or newer, somewhere to run it (Vercel or Docker) and a way to send email (Resend or SMTP). [Get started](docs/README.md) has the details, also for setting it up without an agent.
 
-## What you get
+## How it works
 
-- **A widget that fits your product.** About 25 kB before compression, isolated from your styles, and it works with a strict Content-Security-Policy.
-- **A private inbox.** Status, labels, replies by email, private notes, merging and search.
-- **A public board.** Ideas and votes, on your own subdomain, in light and dark.
-- **An agent that can help.** Ask it to "fix feedback item 12" or "sort the inbox". It opens the pull request and suggests an answer. You approve what users see.
+1. **Someone reports a problem.** The form opens from your own button, sits in a page, or appears when something breaks. Nothing shows until you place it.
+2. **You ask your agent.** "Fix feedback item 12", or "sort the inbox". It reproduces the problem, fixes it on a branch and links the pull request.
+3. **You approve the answer.** The agent suggests a status and a reply. Nobody sees either until you say yes.
 
-![The widget with a bug report and its screenshot](docs/widget.png)
-
-## Put it where it fits
-
-Nothing shows until you place it. One script makes all of these possible, and one good place is often enough.
-
-```html
-<script src="https://feedback.example.com/widget.js" defer></script>
-```
-
-| Where | How |
+| The public board | A report in your inbox |
 | --- | --- |
-| Your own button | `<button data-frondback-open="bug">Report a problem</button>` |
-| Inside a page | `<frondback-form kind="idea" source="Settings"></frondback-form>` |
-| After a moment | `Frondback.ask({ id: "first-export", title: "How was your first export?" })` |
-| When something breaks | `Frondback.ask({ id: "export-failed", error })`, or `data-ask-on-error` on the script for errors nobody caught |
-| A floating button | `data-launcher="button"` on the script, or `"icon"` for a smaller one |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/board-dark.webp"><img src="docs/images/board-light.webp" alt="The public board, with ideas sorted by votes"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/inbox-dark.webp"><img src="docs/images/inbox-light.webp" alt="A reply the agent suggests, with buttons to approve or dismiss it"></picture> |
 
-Questions never block the page. A person sees each one once, and at most one a day. The settings page on your install has a live example of each, and [CONNECT.md](CONNECT.md) has every option.
+## Docs
 
-## What stays private
+| | |
+| --- | --- |
+| [Get started](docs/README.md) | What you need, the setup, and how to check it |
+| [Put it where it fits](docs/placement.md) | Buttons, forms in a page, questions, errors, and your own look |
+| [Signed-in users](docs/signed-in-users.md) | Skip the email step for people with an account |
+| [Work the inbox](docs/inbox.md) | What you do, what your agent does, and the API |
+| [Settings](docs/settings.md) | Every environment variable |
+| [Privacy and security](docs/privacy.md) | What is stored, what is covered, what is public |
 
-- Bug reports, comments, screenshots, console errors and email addresses never appear on the board.
-- The person sees the screenshot before it is sent, and can open a list of everything else that goes with it.
-- Typed fields are covered in screenshots. Add `data-frondback-mask` to cover more. Sign-in tokens, keys and email addresses are removed from page addresses and console errors.
-- An idea from someone who isn't signed in to your product is posted only after they confirm by email.
-- Your agent can read reports, but it can't change a status, send a reply or merge items until you approve.
-- Deleting a person in the inbox deletes everything they sent.
+Two guides are written for agents: [SETUP.md](SETUP.md) installs Frondback, and [CONNECT.md](CONNECT.md) adds it to a product.
 
-The filters catch common patterns, not everything. Mask pages that show sensitive details, or leave the button off them.
+## Change it
 
-## Run it on your machine
-
-You need Node 22 and a Postgres.
-
-```bash
-npm ci && npm run setup
-```
-
-```bash
-npm run dev
-```
-
-Without an email service, sign-in links are printed in the terminal.
-
-Tests need a Postgres where they can create databases. Set `TEST_DATABASE_URL` if yours isn't `postgres://postgres:postgres@127.0.0.1:5432/postgres`.
-
-```bash
-npm test
-```
-
-## Make it yours
-
-The colours, type and corners are variables at the top of `src/assets/styles.css`. The widget takes its accent colour and font from your site's CSS: `--frondback-accent`, `--frondback-on-accent` and `--frondback-font`.
-
-One install serves one product. Run another for the next one, or set `FRONDBACK_HOSTED=1` to let many products share an install, each on its own address. See [the end of SETUP.md](SETUP.md#hosting-it-for-others).
+[CONTRIBUTING.md](CONTRIBUTING.md) shows how to run the code and the tests. Colours, type and corners are variables at the top of `src/assets/styles.css`.
 
 ## License
 
-[AGPL-3.0](LICENSE). Use it for any product, commercial ones included. Your own product's code isn't affected by adding the button. If you change Frondback and let others use your version, share your changes: set `FRONDBACK_SOURCE_URL` to where they are.
+[AGPL-3.0](LICENSE). Use it for any product, commercial ones included. Adding the form doesn't affect your own product's code. If you change Frondback and let others use your version, share your changes, and set `FRONDBACK_SOURCE_URL` to where they are.
 
 The fonts, [Geist](https://github.com/vercel/geist-font) and [Inter](https://github.com/rsms/inter), are under the SIL Open Font License.

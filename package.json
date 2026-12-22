@@ -14,7 +14,8 @@
     "dev": "node scripts/build.mjs && node --env-file=.env dist/server.mjs",
     "setup": "node scripts/setup.mjs",
     "typecheck": "tsc --noEmit",
-    "test": "node scripts/build.mjs && node --test test/*.test.mjs"
+    "test": "node scripts/build.mjs && node --test test/*.test.mjs",
+    "site": "node scripts/site.mjs"
   },
   "dependencies": {
     "@fontsource/geist": "^5.3.1",
@@ -29,6 +30,7 @@
     "@types/node": "^26.6.12",
     "@types/nodemailer": "^8.0.2",
     "esbuild": "^0.28.2",
+    "marked": "^18.4.4",
     "typescript": "^7.1.2"
   }
 }

@@ -1,18 +1,6 @@
 import { cp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { build } from "esbuild";
-
-const widget = async (entry, format) => {
-  const result = await build({
-    entryPoints: [entry],
-    bundle: true,
-    minify: true,
-    format,
-    target: "es2022",
-    loader: { ".css": "text" },
-    write: false,
-  });
-  return result.outputFiles[0].text;
-};
+import { buildWidget } from "./widget.mjs";
 
 const assets = {
   "app.js": ["src/assets/app.js", "text"],
@@ -25,10 +13,7 @@ const assets = {
   "SKILL.md": ["skills/frondback/SKILL.md", "text"],
 };
 
-const [widgetJs, screenshotJs] = await Promise.all([
-  widget("src/widget/widget.ts", "iife"),
-  widget("src/widget/screenshot.ts", "esm"),
-]);
+const { widgetJs, screenshotJs } = await buildWidget();
 
 /** Puts every asset inside the server file, so a deploy is one file with nothing to serve from disk. */
 const assetPlugin = {

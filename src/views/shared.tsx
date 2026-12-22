@@ -5,6 +5,9 @@ import type { Kind, Status } from "../store.ts";
 export type Viewer = { personId: string; email: string; owner: boolean } | null;
 export type Page = { config: Config; viewer: Viewer; assetVersion: string };
 
+/** What people paste into their coding agent. The README and the docs show the same line. */
+export const SELF_HOST = "Set up Frondback for this product. Read https://raw.githubusercontent.com/PalmtreeBranch/frondback/main/SETUP.md and follow it.";
+
 export const STEM = "M16 4C27 4 36 13 36 24V92H16Z";
 export const RETURN = "M44 36H52C68 36 80 48 80 64S68 92 52 92C48 92 44 88 44 84V72H52C56.4 72 60 68.4 60 64S56.4 56 52 56H44Z";
 
