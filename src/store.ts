@@ -4,7 +4,9 @@ import { hashToken, randomToken } from "./crypto.ts";
 
 export const STATUSES = ["open", "planned", "in_progress", "done", "declined"] as const;
 export type Status = (typeof STATUSES)[number];
-export type Kind = "bug" | "idea";
+/** Ideas are public. Bugs and comments are private. */
+export const KINDS = ["bug", "idea", "comment"] as const;
+export type Kind = (typeof KINDS)[number];
 
 export type LogLine = { level: string; message: string; at: string };
 export type Context = {
@@ -13,6 +15,12 @@ export type Context = {
   screen?: string;
   language?: string;
   version?: string;
+  /** Where in the product the form was opened, set by the product. */
+  source?: string;
+  /** What the product asked, when it asked something. */
+  question?: string;
+  /** Extra facts the product sent along. */
+  details?: Record<string, string>;
   logs?: LogLine[];
 };
 export type Proposal = { status?: Status; reply?: string; duplicate_of?: number; reason?: string };
@@ -59,10 +67,19 @@ export type Item = {
 export type Message = { id: string; kind: "reply" | "note"; author: "owner" | "agent"; body: string; created_at: Date };
 export type Screenshot = { mime: string; data: Buffer };
 
-const isPublic = (sql: Sql) => sql`i.kind = 'idea' and i.confirmed and not i.hidden and i.merged_into is null`;
+const isPublic = (sql: Sql, project: string) => sql`i.project_id = ${project} and i.kind = 'idea' and i.confirmed and not i.hidden and i.merged_into is null`;
 
+type LinkPurpose = "sign_in" | "publish" | "connect";
+
+/** The project of an install that serves one product. */
+export const ONLY_PROJECT = "00000000-0000-0000-0000-000000000000";
+
+/** All reads and writes for one project. Nothing in here can reach another one. */
 export class Store {
-  constructor(private sql: Sql) {}
+  constructor(
+    private sql: Sql,
+    readonly project: string = ONLY_PROJECT,
+  ) {}
 
   async ping() {
     await this.sql`select 1`;
@@ -73,8 +90,8 @@ export class Store {
   async personByEmail(email: string, options: { verified: boolean }): Promise<Person> {
     const verifiedAt = options.verified ? new Date() : null;
     const [person] = await this.sql<Person[]>`
-      insert into frondback.people (email, verified_at) values (${email}, ${verifiedAt})
-      on conflict (email) do update
+      insert into frondback.people (project_id, email, verified_at) values (${this.project}, ${email}, ${verifiedAt})
+      on conflict (project_id, email) do update
         set verified_at = coalesce(frondback.people.verified_at, excluded.verified_at)
       returning id, email, name, verified_at`;
     return person!;
@@ -83,20 +100,20 @@ export class Store {
   /** Your backend vouched for this user, so their email counts as verified. */
   async personByIdentity(identity: Identity): Promise<Person> {
     return this.sql.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtext(${identity.id}))`;
+      await tx`select pg_advisory_xact_lock(hashtext(${this.project + identity.id}))`;
       const [known] = await tx<Person[]>`
         update frondback.people p set
           name = coalesce(${identity.name}, name),
           email = case
             when ${identity.email}::text is null
-              or exists (select 1 from frondback.people o where o.email = ${identity.email} and o.id <> p.id) then email
+              or exists (select 1 from frondback.people o where o.project_id = p.project_id and o.email = ${identity.email} and o.id <> p.id) then email
             else ${identity.email} end
-        where external_id = ${identity.id} returning id, email, name, verified_at`;
+        where project_id = ${this.project} and external_id = ${identity.id} returning id, email, name, verified_at`;
       if (known) return known;
       const [person] = await tx<Person[]>`
-        insert into frondback.people (email, external_id, name, verified_at)
-        values (${identity.email}, ${identity.id}, ${identity.name}, now())
-        on conflict (email) do update set
+        insert into frondback.people (project_id, email, external_id, name, verified_at)
+        values (${this.project}, ${identity.email}, ${identity.id}, ${identity.name}, now())
+        on conflict (project_id, email) do update set
           external_id = coalesce(frondback.people.external_id, excluded.external_id),
           name = coalesce(excluded.name, frondback.people.name),
           verified_at = coalesce(frondback.people.verified_at, now())
@@ -108,9 +125,10 @@ export class Store {
   /** Removes the person, their votes and everything they submitted. */
   async deletePerson(id: string) {
     await this.sql.begin(async (tx) => {
-      await tx`delete from frondback.links where email = (select email from frondback.people where id = ${id})`;
-      await tx`delete from frondback.items where person_id = ${id}`;
-      await tx`delete from frondback.people where id = ${id}`;
+      await tx`delete from frondback.links where project_id = ${this.project}
+        and email = (select email from frondback.people where id = ${id} and project_id = ${this.project})`;
+      await tx`delete from frondback.items where person_id = ${id} and project_id = ${this.project}`;
+      await tx`delete from frondback.people where id = ${id} and project_id = ${this.project}`;
     });
   }
 
@@ -128,9 +146,11 @@ export class Store {
     screenshot: Screenshot | null;
   }): Promise<{ id: string; number: number }> {
     return this.sql.begin(async (tx) => {
+      const [project] = await tx<{ last_number: number }[]>`
+        update frondback.projects set last_number = last_number + 1 where id = ${this.project} returning last_number`;
       const [item] = await tx<{ id: string; number: number }[]>`
-        insert into frondback.items (kind, title, body, person_id, public_name, verified, confirmed, context)
-        values (${input.kind}, ${input.title}, ${input.body}, ${input.person?.id ?? null}, ${input.publicName},
+        insert into frondback.items (project_id, number, kind, title, body, person_id, public_name, verified, confirmed, context)
+        values (${this.project}, ${project!.last_number}, ${input.kind}, ${input.title}, ${input.body}, ${input.person?.id ?? null}, ${input.publicName},
                 ${input.verified}, ${input.confirmed}, ${tx.json(input.context as never)})
         returning id, number`;
       if (input.screenshot) {
@@ -148,7 +168,7 @@ export class Store {
     return this.sql.begin(async (tx) => {
       const [item] = await tx<{ number: number }[]>`
         update frondback.items set confirmed = true, verified = true, updated_at = now()
-        where id = ${itemId} and person_id = ${personId} returning number`;
+        where id = ${itemId} and project_id = ${this.project} and person_id = ${personId} returning number`;
       if (!item) return null;
       await tx`insert into frondback.votes (item_id, person_id) values (${itemId}, ${personId}) on conflict do nothing`;
       return item.number;
@@ -168,7 +188,7 @@ export class Store {
         count(v.person_id)::int as votes,
         coalesce(bool_or(v.person_id = ${options.viewer}::uuid), false) as voted
       from frondback.items i left join frondback.votes v on v.item_id = i.id
-      where ${isPublic(sql)} and i.status = ${options.status}
+      where ${isPublic(sql, this.project)} and i.status = ${options.status}
       group by i.id
       order by ${options.sort === "top" ? sql`votes desc, i.created_at desc` : sql`i.created_at desc`}
       limit ${options.limit} offset ${options.offset}`;
@@ -176,7 +196,7 @@ export class Store {
 
   async publicCounts(): Promise<Record<Status, number>> {
     const rows = await this.sql<{ status: Status; n: number }[]>`
-      select i.status, count(*)::int as n from frondback.items i where ${isPublic(this.sql)} group by i.status`;
+      select i.status, count(*)::int as n from frondback.items i where ${isPublic(this.sql, this.project)} group by i.status`;
     const counts = { open: 0, planned: 0, in_progress: 0, done: 0, declined: 0 };
     for (const row of rows) counts[row.status] = row.n;
     return counts;
@@ -188,7 +208,7 @@ export class Store {
         count(v.person_id)::int as votes,
         coalesce(bool_or(v.person_id = ${viewer}::uuid), false) as voted
       from frondback.items i left join frondback.votes v on v.item_id = i.id
-      where ${isPublic(this.sql)} and i.number = ${number} group by i.id`;
+      where ${isPublic(this.sql, this.project)} and i.number = ${number} group by i.id`;
     if (!idea) return null;
     const { id, ...rest } = idea;
     return { ...rest, replies: await this.messages(id, "reply") };
@@ -198,14 +218,14 @@ export class Store {
   async mergeTarget(number: number): Promise<number | null> {
     const [row] = await this.sql<{ number: number }[]>`
       select i.number from frondback.items old join frondback.items i on i.id = old.merged_into
-      where old.number = ${number} and old.kind = 'idea' and old.confirmed and not old.hidden and ${isPublic(this.sql)}`;
+      where old.number = ${number} and old.kind = 'idea' and old.confirmed and not old.hidden and ${isPublic(this.sql, this.project)}`;
     return row?.number ?? null;
   }
 
   async toggleVote(number: number, personId: string): Promise<boolean> {
     return this.sql.begin(async (tx) => {
       const [item] = await tx<{ id: string }[]>`
-        select i.id from frondback.items i where i.number = ${number} and ${isPublic(tx as never)}`;
+        select i.id from frondback.items i where i.number = ${number} and ${isPublic(tx as never, this.project)}`;
       if (!item) return false;
       const removed = await tx`delete from frondback.votes where item_id = ${item.id} and person_id = ${personId}`;
       if (!removed.count) {
@@ -220,7 +240,7 @@ export class Store {
     const pattern = filter.search ? `%${filter.search.replace(/[\\%_]/g, "\\$&")}%` : null;
     return sql<Item[]>`
       ${this.itemSelect()}
-      where i.merged_into is null
+      where i.project_id = ${this.project} and i.merged_into is null
         ${filter.kind ? sql`and i.kind = ${filter.kind}` : sql``}
         ${filter.statuses ? sql`and i.status in ${sql(filter.statuses)}` : sql``}
         ${pattern ? sql`and (i.title ilike ${pattern} or i.body ilike ${pattern} or p.email ilike ${pattern} or i.labels::text ilike ${pattern})` : sql``}
@@ -228,7 +248,7 @@ export class Store {
   }
 
   async item(number: number): Promise<Item | null> {
-    const [item] = await this.sql<Item[]>`${this.itemSelect()} where i.number = ${number}`;
+    const [item] = await this.sql<Item[]>`${this.itemSelect()} where i.project_id = ${this.project} and i.number = ${number}`;
     return item ?? null;
   }
 
@@ -244,7 +264,7 @@ export class Store {
   async screenshot(number: number): Promise<Screenshot | null> {
     const [row] = await this.sql<Screenshot[]>`
       select s.mime, s.data from frondback.screenshots s
-      join frondback.items i on i.id = s.item_id where i.number = ${number}`;
+      join frondback.items i on i.id = s.item_id where i.project_id = ${this.project} and i.number = ${number}`;
     return row ?? null;
   }
 
@@ -259,26 +279,26 @@ export class Store {
   }
 
   async setStatus(itemId: string, status: Status) {
-    await this.sql`update frondback.items set status = ${status}, updated_at = now() where id = ${itemId}`;
+    await this.sql`update frondback.items set status = ${status}, updated_at = now() where id = ${itemId} and project_id = ${this.project}`;
   }
 
   async setHidden(itemId: string, hidden: boolean) {
-    await this.sql`update frondback.items set hidden = ${hidden}, updated_at = now() where id = ${itemId}`;
+    await this.sql`update frondback.items set hidden = ${hidden}, updated_at = now() where id = ${itemId} and project_id = ${this.project}`;
   }
 
   async setLabels(itemId: string, labels: string[]) {
     await this.sql`update frondback.items set updated_at = now(),
       labels = array(select jsonb_array_elements_text(${this.sql.json(labels)}))
-      where id = ${itemId}`;
+      where id = ${itemId} and project_id = ${this.project}`;
   }
 
   async setPullRequest(itemId: string, url: string | null) {
-    await this.sql`update frondback.items set pr_url = ${url}, updated_at = now() where id = ${itemId}`;
+    await this.sql`update frondback.items set pr_url = ${url}, updated_at = now() where id = ${itemId} and project_id = ${this.project}`;
   }
 
   async setProposal(itemId: string, proposal: Proposal | null) {
     await this.sql`update frondback.items set updated_at = now(),
-      proposal = ${proposal ? this.sql.json(proposal as never) : null} where id = ${itemId}`;
+      proposal = ${proposal ? this.sql.json(proposal as never) : null} where id = ${itemId} and project_id = ${this.project}`;
   }
 
   /** Moves votes to the item being kept. Returns false when the merge makes no sense. */
@@ -294,40 +314,55 @@ export class Store {
   }
 
   async deleteItem(itemId: string) {
-    await this.sql`delete from frondback.items where id = ${itemId}`;
+    await this.sql`delete from frondback.items where id = ${itemId} and project_id = ${this.project}`;
   }
 
   // One-time links
 
-  async createLink(input: { purpose: "sign_in" | "publish"; email: string; itemId?: string; next?: string; minutes: number }) {
+  async createLink(input: { purpose: LinkPurpose; email: string; itemId?: string; next?: string; minutes: number }) {
     const token = randomToken();
     await this.sql`delete from frondback.links where expires_at < now()`;
     await this.sql`
-      insert into frondback.links (token_hash, purpose, email, item_id, next, expires_at)
-      values (${hashToken(token)}, ${input.purpose}, ${input.email}, ${input.itemId ?? null}, ${input.next ?? null},
+      insert into frondback.links (project_id, token_hash, purpose, email, item_id, next, expires_at)
+      values (${this.project}, ${hashToken(token)}, ${input.purpose}, ${input.email}, ${input.itemId ?? null}, ${input.next ?? null},
               now() + make_interval(mins => ${input.minutes}))`;
     return token;
   }
 
   /** Looks at a link without using it up. */
-  async linkPurpose(token: string): Promise<"sign_in" | "publish" | null> {
-    const [link] = await this.sql<{ purpose: "sign_in" | "publish" }[]>`
-      select purpose from frondback.links where token_hash = ${hashToken(token)} and expires_at > now()`;
+  async linkPurpose(token: string): Promise<LinkPurpose | null> {
+    const [link] = await this.sql<{ purpose: LinkPurpose }[]>`
+      select purpose from frondback.links
+      where token_hash = ${hashToken(token)} and project_id = ${this.project} and expires_at > now()`;
     return link?.purpose ?? null;
   }
 
-  async useLink(token: string) {
-    const [link] = await this.sql<
-      { purpose: "sign_in" | "publish"; email: string; item_id: string | null; next: string | null }[]
-    >`delete from frondback.links where token_hash = ${hashToken(token)} and expires_at > now()
+  async useLink(token: string, purposes: LinkPurpose[]) {
+    const [link] = await this.sql<{ purpose: LinkPurpose; email: string; item_id: string | null; next: string | null }[]>`
+      delete from frondback.links
+      where token_hash = ${hashToken(token)} and project_id = ${this.project}
+        and purpose in ${this.sql(purposes)} and expires_at > now()
       returning purpose, email, item_id, next`;
     return link ?? null;
   }
 
+  /** The given addresses that have opened an emailed link here. */
+  async signedIn(emails: string[]): Promise<string[]> {
+    const rows = await this.sql<{ email: string }[]>`
+      select email from frondback.people where project_id = ${this.project} and email = any (${emails}) and signed_in_at is not null`;
+    return rows.map((row) => row.email);
+  }
+
+  async markSignedIn(personId: string) {
+    await this.sql`
+      update frondback.people set signed_in_at = now() where id = ${personId} and project_id = ${this.project}`;
+  }
+
   // Limits
 
-  /** Counts one use of the key and says whether it is still within the limit. */
-  async allow(key: string, max: number, minutes: number): Promise<boolean> {
+  /** Counts one use of the name and says whether it is still within the limit. */
+  async allow(name: string, max: number, minutes: number): Promise<boolean> {
+    const key = `${this.project}:${name}`;
     const [row] = await this.sql<{ count: number }[]>`
       insert into frondback.limits as l (key, count, resets_at)
       values (${key}, 1, now() + make_interval(mins => ${minutes}))

@@ -26,9 +26,10 @@ export async function start(overrides = {}) {
     agentKey: AGENT_KEY,
     email: { from: "Shop <feedback@shop.test>", resendKey: "test", smtpUrl: null },
     trustProxy: false,
-    onVercel: false,
     sourceUrl: "https://example.com/source",
     production: true,
+    hosted: false,
+    projectId: "00000000-0000-0000-0000-000000000000",
     ...overrides,
   };
   const mail = [];

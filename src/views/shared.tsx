@@ -22,9 +22,17 @@ export const Mark = ({ size = 24, label }: { size?: number; label?: string }) =>
   </svg>
 );
 
+export const Chevron = () => (
+  <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <path d="M10 3L5 8l5 5" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" />
+  </svg>
+);
+
+export const kindLabel = (kind: Kind) => ({ bug: "Bug", idea: "Idea", comment: "Comment" })[kind];
+
 export function statusLabel(status: Status, kind: Kind) {
-  if (status === "done") return kind === "bug" ? "Fixed" : "Shipped";
-  if (status === "declined") return kind === "bug" ? "Won't fix" : "Not planned";
+  if (status === "done") return { bug: "Fixed", idea: "Shipped", comment: "Done" }[kind];
+  if (status === "declined") return { bug: "Won't fix", idea: "Not planned", comment: "Closed" }[kind];
   return { open: "Open", planned: "Planned", in_progress: "In progress" }[status];
 }
 
@@ -51,23 +59,28 @@ export const Notice = ({ tone, children }: PropsWithChildren<{ tone?: "error" }>
   </p>
 );
 
-export function Layout({
-  page,
+export function Shell({
   title,
   description,
-  hero,
-  section,
   indexable,
+  version,
+  scripts,
+  wide,
+  brand,
+  nav,
+  foot,
   children,
 }: PropsWithChildren<{
-  page: Page;
   title: string;
   description?: string;
-  hero?: Child;
-  section?: "board" | "inbox";
   indexable?: boolean;
+  version: string;
+  scripts?: Child;
+  wide?: boolean;
+  brand: { href: string; label: string };
+  nav: Child;
+  foot: Child;
 }>) {
-  const { config, viewer, assetVersion } = page;
   return (
     <html lang="en">
       <head>
@@ -78,52 +91,89 @@ export function Layout({
         {description ? <meta name="description" content={description} /> : null}
         {indexable ? null : <meta name="robots" content="noindex" />}
         <link rel="icon" href="/icon.svg" type="image/svg+xml" />
-        <link rel="preload" href="/fonts/familjen-500.woff2" as="font" type="font/woff2" crossorigin="" />
-        <link rel="stylesheet" href={`/styles.css?v=${assetVersion}`} />
-        {section === "inbox" ? <script src={`/app.js?v=${assetVersion}`} defer></script> : null}
+        <link rel="preload" href="/fonts/geist-400.woff2" as="font" type="font/woff2" crossorigin="" />
+        <link rel="stylesheet" href={`/styles.css?v=${version}`} />
+        <script src={`/app.js?v=${version}`} defer></script>
+        {scripts}
       </head>
-      <body>
+      <body class={wide ? "wide" : undefined}>
         <a class="skip" href="#main">
           Skip to content
         </a>
-        <div class="field">
-          <header class="wrap top">
-            <a class="brand" href="/">
-              <Mark size={24} />
-              <span>{config.name} feedback</span>
+        <header class="top">
+          <div class="page">
+            <a class="brand" href={brand.href}>
+              <Mark size={16} />
+              <span>{brand.label}</span>
             </a>
-            <nav aria-label="Main">
-              <a href="/" aria-current={section === "board" ? "page" : undefined}>
-                Ideas
-              </a>
-              {viewer?.owner ? (
-                <a href="/inbox" aria-current={section === "inbox" ? "page" : undefined}>
-                  Inbox
-                </a>
-              ) : null}
-              {viewer ? (
-                <form method="post" action="/sign-out">
-                  <button class="linklike" type="submit">
-                    Sign out
-                  </button>
-                </form>
-              ) : (
-                <a href="/sign-in">Sign in</a>
-              )}
-            </nav>
-          </header>
-          {hero}
-        </div>
-        <main id="main" class="wrap">
+            <nav aria-label="Main">{nav}</nav>
+          </div>
+        </header>
+        <main id="main" class="page">
           {children}
         </main>
-        <footer class="wrap foot">
+        <footer class="foot">
+          <div class="page">{foot}</div>
+        </footer>
+      </body>
+    </html>
+  );
+}
+
+export function Layout({
+  page,
+  section,
+  children,
+  ...rest
+}: PropsWithChildren<{
+  page: Page;
+  title: string;
+  description?: string;
+  section?: "board" | "inbox" | "settings";
+  indexable?: boolean;
+  scripts?: Child;
+}>) {
+  const { config, viewer, assetVersion } = page;
+  const current = (name: string) => (section === name ? "page" : undefined);
+  return (
+    <Shell
+      {...rest}
+      version={assetVersion}
+      brand={{ href: "/", label: `${config.name} feedback` }}
+      nav={
+        <>
+          <a href="/" aria-current={current("board")}>
+            Ideas
+          </a>
+          {viewer?.owner ? (
+            <>
+              <a href="/inbox" aria-current={current("inbox")}>
+                Inbox
+              </a>
+              <a href="/settings" aria-current={current("settings")}>
+                Settings
+              </a>
+            </>
+          ) : null}
+          {viewer ? (
+            <form method="post" action="/sign-out">
+              <button type="submit">Sign out</button>
+            </form>
+          ) : (
+            <a href="/sign-in">Sign in</a>
+          )}
+        </>
+      }
+      foot={
+        <>
           <span>
             Runs on <a href={config.sourceUrl}>Frondback</a>, free and open source
           </span>
           {config.siteOrigins[0] ? <a href={config.siteOrigins[0]}>Back to {config.name}</a> : null}
-        </footer>
-      </body>
-    </html>
+        </>
+      }
+    >
+      {children}
+    </Shell>
   );
 }

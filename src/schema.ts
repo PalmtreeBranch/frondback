@@ -8,24 +8,48 @@
  */
 export const migrations: string[] = [
   `
+  -- Your own install has one project, the row below, set up through the environment.
+  -- The hosted version has one per customer.
+  create table frondback.projects (
+    id uuid primary key default gen_random_uuid(),
+    slug text unique,
+    name text not null default '',
+    site_origins text[] not null default '{}',
+    owner_emails text[] not null default '{}',
+    key_version integer not null default 1,
+    last_number integer not null default 0,
+    confirmed_at timestamptz,
+    suspended_at timestamptz,
+    created_at timestamptz not null default now(),
+    updated_at timestamptz not null default now()
+  );
+  insert into frondback.projects (id) values ('00000000-0000-0000-0000-000000000000');
+
   create table frondback.people (
     id uuid primary key default gen_random_uuid(),
-    email text unique,
-    external_id text unique,
+    project_id uuid not null references frondback.projects (id) on delete cascade,
+    email text,
+    external_id text,
     name text,
     verified_at timestamptz,
-    created_at timestamptz not null default now()
+    -- Opened an emailed link here, which proves the address. A host's token doesn't count.
+    signed_in_at timestamptz,
+    created_at timestamptz not null default now(),
+    unique (project_id, email),
+    unique (project_id, external_id),
+    unique (project_id, id)
   );
 
   create table frondback.items (
     id uuid primary key default gen_random_uuid(),
-    number integer generated always as identity unique,
-    kind text not null check (kind in ('bug', 'idea')),
+    project_id uuid not null references frondback.projects (id) on delete cascade,
+    number integer not null,
+    kind text not null check (kind in ('bug', 'idea', 'comment')),
     title text not null,
     body text not null default '',
     status text not null default 'open'
       check (status in ('open', 'planned', 'in_progress', 'done', 'declined')),
-    person_id uuid references frondback.people (id) on delete set null,
+    person_id uuid,
     public_name text,
     verified boolean not null default false,
     confirmed boolean not null default true,
@@ -34,11 +58,17 @@ export const migrations: string[] = [
     labels text[] not null default '{}',
     pr_url text,
     proposal jsonb,
-    merged_into uuid references frondback.items (id) on delete set null,
+    merged_into uuid,
     created_at timestamptz not null default now(),
-    updated_at timestamptz not null default now()
+    updated_at timestamptz not null default now(),
+    unique (project_id, number),
+    unique (project_id, id),
+    -- The pair keeps an item and its person, or its duplicate, in the same project.
+    foreign key (project_id, person_id) references frondback.people (project_id, id) on delete set null (person_id),
+    foreign key (project_id, merged_into) references frondback.items (project_id, id) on delete set null (merged_into)
   );
-  create index items_kind_status on frondback.items (kind, status, created_at desc);
+  create index items_list on frondback.items (project_id, kind, status, created_at desc);
+  create index items_merged on frondback.items (merged_into) where merged_into is not null;
   create index items_person on frondback.items (person_id);
 
   create table frondback.votes (
@@ -66,7 +96,8 @@ export const migrations: string[] = [
 
   create table frondback.links (
     token_hash text primary key,
-    purpose text not null check (purpose in ('sign_in', 'publish')),
+    project_id uuid not null references frondback.projects (id) on delete cascade,
+    purpose text not null check (purpose in ('sign_in', 'publish', 'connect')),
     email text not null,
     item_id uuid references frondback.items (id) on delete cascade,
     next text,
@@ -79,6 +110,7 @@ export const migrations: string[] = [
     resets_at timestamptz not null
   );
 
+  alter table frondback.projects enable row level security;
   alter table frondback.people enable row level security;
   alter table frondback.items enable row level security;
   alter table frondback.votes enable row level security;

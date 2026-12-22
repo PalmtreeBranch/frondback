@@ -1,0 +1,166 @@
+# Add Frondback to a product
+
+These are instructions for a coding agent. Frondback is already running at https://feedback.example.com. You are adding it to the product in the project you were started in.
+
+## Ground rules
+
+- Work on a branch. The user merges it.
+- Never print a key in the chat, commit one, or put one in client-side code.
+- Reuse what the product has: its buttons, its form for settings, its way to add scripts.
+
+## 1. Look at the product
+
+Find out, without asking:
+
+- the framework, and the layout file that every page shares
+- how a signed-in user is read on the server, if the product has accounts
+- whether it sets a Content-Security-Policy
+- pages that should never load outside scripts, such as admin, payment or account pages
+- the settings, profile or help page
+- where errors are shown: the error page, error boundaries and failed-action messages
+- one or two moments worth a question, such as a finished export or a first order
+
+Then tell the user in a few lines where you will put it and why. Start with the button, the error page, and one page inside the product. More can come later.
+
+## 2. Get the keys
+
+Skip this step if `FRONDBACK_IDENTITY_KEY` and `FRONDBACK_AGENT_KEY` are already in the product's env file.
+
+If your prompt holds a setup code, run this from the product's folder. It adds the keys to a local env file without showing them. Use the file the product reads (`.env.local` for Next.js) and make sure git ignores it first.
+
+```bash
+git check-ignore .env.local && curl -fsS -X POST -H "Authorization: Bearer SETUP_CODE" https://feedback.example.com/api/connect >> .env.local
+```
+
+The code works once, for an hour. Without a code, ask the user to copy the keys from the settings page, or from the `.env` of their own install, into that file themselves.
+
+`FRONDBACK_IDENTITY_KEY` also has to be set where the product is hosted. Tell the user where, or set it with the host's command line tool if it is signed in. The agent key stays on this machine.
+
+## 3. Load the script
+
+On every page except the private ones, using the framework's own way to add a script:
+
+```html
+<script src="https://feedback.example.com/widget.js" defer></script>
+```
+
+| Attribute | What it does |
+| --- | --- |
+| `data-launcher` | `icon` shows only the mark until someone points at it. `none` hides the floating button |
+| `data-position` | `left` puts it in the left corner |
+| `data-label` | The text on the button. "Feedback" if left out |
+| `data-kind` | `bug`, `idea` or `comment` opens straight to that form |
+| `data-theme` | `light` or `dark`, if the product doesn't follow the device's setting |
+| `data-identity-url` | An address on the product that returns the signed-in user, see step 5 |
+| `data-ask-on-error` | Offers a report after an error nobody caught, once a day at most |
+| `data-version` | The product's release or commit, sent with bugs and comments |
+
+Match the product's look from its own CSS. All four are optional:
+
+```css
+:root {
+  --frondback-accent: #13722f;
+  --frondback-on-accent: #ffffff;
+  --frondback-font: "Your font", sans-serif;
+}
+/* Lifts the button above a bar fixed to the bottom of a page. */
+body:has(.action-bar) { --frondback-bottom: 96px; }
+```
+
+## 4. Put it where it fits
+
+`source` is a short name for the place. The user sees it in the inbox, so write it for a person.
+
+**Inside a page**, such as settings, profile or help. It works in any framework, since it is a plain HTML element:
+
+```html
+<frondback-form kind="idea" source="Settings"></frondback-form>
+```
+
+Leave out `kind` to let people choose between a bug and an idea. `title-text` replaces the heading. In TypeScript with React, declare `frondback-form` in `JSX.IntrinsicElements`.
+
+**Your own button or link**, with no JavaScript:
+
+```html
+<button data-frondback-open="bug" data-frondback-source="Invoice page">Report a problem</button>
+```
+
+**After a moment.** A small question in the corner that never blocks the page:
+
+```js
+window.Frondback?.ask({
+  id: "first-export",
+  title: "How was your first export?",
+  text: "One sentence is enough.",
+});
+```
+
+A person sees each `id` once, and at most one question a day. Add `every: 90` to ask again after 90 days. The answer arrives as a private comment. Ask after something finished, never in the middle of a task.
+
+**When something goes wrong**, where the product catches the error:
+
+```js
+window.Frondback?.ask({ id: "export-failed", error, details: { invoice: "2041" } });
+```
+
+On an error page, a button is better, because the person is already stopped:
+
+```js
+window.Frondback?.open({ kind: "bug", source: "Error page", error });
+```
+
+`details` takes up to 20 short facts that help to find the problem. The person sees everything that is sent. Never put secrets, card numbers or other people's data there.
+
+**Everything `open` takes:** `kind`, `title`, `message` (text to start with), `source`, `error` and `details`. `ask` takes the same, plus `id`, `text`, `button` and `every`.
+
+If your code can run before the script has loaded, queue the call instead:
+
+```js
+(window.frondbackQueue ??= []).push(["ask", { id: "first-export", title: "How was your first export?" }]);
+```
+
+The page also gets `frondback:opened`, `frondback:closed`, `frondback:asked` and `frondback:sent` events on `document`, for the product's own analytics.
+
+Mark anything that must never be in a screenshot with `data-frondback-mask`. Everything typed into fields is covered already.
+
+## 5. Signed-in users
+
+Skip this if the product has no accounts. Otherwise add a server route, such as `/api/frondback`, that returns `{ "token": "..." }` for the signed-in user and `{ "token": null }` for everyone else. Then nobody has to type or confirm their email. The token is a JWT signed with HS256 and `FRONDBACK_IDENTITY_KEY`:
+
+```js
+import { createHmac } from "node:crypto";
+
+export function frondbackToken(user) {
+  const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
+  const body = `${part({ alg: "HS256", typ: "JWT" })}.${part({
+    sub: user.id,
+    email: user.email,
+    exp: Math.floor(Date.now() / 1000) + 600,
+  })}`;
+  return `${body}.${createHmac("sha256", process.env.FRONDBACK_IDENTITY_KEY).update(body).digest("base64url")}`;
+}
+```
+
+Read the user from the session on the server, never from the request. Only include `email` if the product has verified it. Send `Cache-Control: no-store`. Point `data-identity-url` at the route.
+
+## 6. Policies
+
+**Content-Security-Policy.** If the product has one, allow https://feedback.example.com in `script-src` and `connect-src`, and `data:` in `img-src`.
+
+**Privacy policy.** Tell the user what is stored so they can mention it: what the person writes, their email if they give it, and for bug reports the page address, browser, recent console errors, any `details` you added and an optional screenshot. Comments send the same, without the errors and the screenshot.
+
+## 7. Let the agent work the inbox
+
+Save https://feedback.example.com/skill.md as `frondback/SKILL.md` in the product's skills folder (`.claude/skills/` for Claude Code). It reads `FRONDBACK_URL` and `FRONDBACK_AGENT_KEY` from the local env file.
+
+## 8. Check it
+
+Do these in a browser and report what you saw:
+
+1. The button shows, and a test bug with a screenshot arrives in https://feedback.example.com/inbox once the owner has signed in by email.
+2. That bug is not on the public board.
+3. Each place you added opens the form, and the inbox shows its `source`.
+4. If you added signed-in users, the form doesn't ask them for an email.
+5. The private pages load no script from https://feedback.example.com.
+
+The site may only send from the addresses in the settings, or from `localhost`. Delete the test items. Then tell the user what you changed, the inbox address, and anything you could not check.

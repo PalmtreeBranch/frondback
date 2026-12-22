@@ -123,3 +123,17 @@ test("text people write is shown as text", async () => {
     assert.match(headers.get("content-security-policy"), /default-src 'none'/);
   }
 });
+
+test("the product can say where a form was opened and add facts", async () => {
+  const context = { source: "Settings", question: "How was it?", details: { order: 2041, plan: "pro", nested: { a: 1 } }, page: "https://shop.test/x", logs: [{ level: "error", message: "Boom", at: "" }] };
+  const comment = await t.send({ kind: "comment", body: "Good, thanks", context });
+  assert.equal(comment.status, 201);
+  const idea = await t.send({ kind: "idea", title: "More of that", context }, { token: identity() });
+  const rows = await t.sql`select kind, context from frondback.items where number = any (${[comment.body.number, idea.body.number]}) order by number`;
+  assert.deepEqual(rows[0].context.details, { order: "2041", plan: "pro" });
+  assert.equal(rows[0].context.question, "How was it?");
+  assert.deepEqual(rows[1].context, { source: "Settings" });
+  // A comment is private.
+  assert.equal((await t.get(`/ideas/${comment.body.number}`)).status, 404);
+  assert.doesNotMatch((await t.get("/")).text, /Good, thanks/);
+});

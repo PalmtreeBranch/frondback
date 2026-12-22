@@ -17,9 +17,12 @@ const widget = async (entry, format) => {
 const assets = {
   "app.js": ["src/assets/app.js", "text"],
   "styles.css": ["src/assets/styles.css", "text"],
-  "familjen-500.woff2": ["node_modules/@fontsource/familjen-grotesk/files/familjen-grotesk-latin-500-normal.woff2", "binary"],
+  "geist-400.woff2": ["node_modules/@fontsource/geist/files/geist-latin-400-normal.woff2", "binary"],
   "inter-400.woff2": ["node_modules/@fontsource/inter/files/inter-latin-400-normal.woff2", "binary"],
   "inter-500.woff2": ["node_modules/@fontsource/inter/files/inter-latin-500-normal.woff2", "binary"],
+  "widget.webp": ["docs/widget.webp", "binary"],
+  "CONNECT.md": ["CONNECT.md", "text"],
+  "SKILL.md": ["skills/frondback/SKILL.md", "text"],
 };
 
 const [widgetJs, screenshotJs] = await Promise.all([

@@ -1,27 +1,38 @@
-export type Config = {
+import { ONLY_PROJECT } from "./store.ts";
+
+/** What the server itself needs. */
+export type Server = {
   databaseUrl: string;
   /** Where this install lives, e.g. https://feedback.example.com (no trailing slash). */
   url: string;
+  secret: string;
+  email: { from: string; resendKey: string | null; smtpUrl: string | null } | null;
+  /** Set when a reverse proxy in front of this server sets x-forwarded-for. */
+  trustProxy: boolean;
+  sourceUrl: string;
+  production: boolean;
+  /** One address per customer, with sign-up on the main one. */
+  hosted: boolean;
+};
+
+/** What one product's board, inbox and widget need. */
+export type Config = Server & {
+  projectId: string;
   /** The product people are giving feedback on. */
   name: string;
   /** Sites allowed to submit through the widget. */
   siteOrigins: string[];
   ownerEmails: string[];
-  secret: string;
   identityKey: string | null;
   agentKey: string | null;
-  email: { from: string; resendKey: string | null; smtpUrl: string | null } | null;
-  /** Set when a reverse proxy in front of this server sets x-forwarded-for. */
-  trustProxy: boolean;
-  onVercel: boolean;
-  sourceUrl: string;
-  production: boolean;
 };
 
-const list = (value: string | undefined) =>
-  (value ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+type Env = Record<string, string | undefined>;
 
-function origin(value: string, key: string): string {
+export const list = (value: string | undefined) =>
+  (value ?? "").split(/[,\n]/).map((part) => part.trim()).filter(Boolean);
+
+export function origin(value: string, key: string): string {
   let url: URL;
   try {
     url = new URL(value);
@@ -32,9 +43,9 @@ function origin(value: string, key: string): string {
   return url.origin;
 }
 
-function key(env: Record<string, string | undefined>, name: string, required: true): string;
-function key(env: Record<string, string | undefined>, name: string, required: false): string | null;
-function key(env: Record<string, string | undefined>, name: string, required: boolean): string | null {
+function key(env: Env, name: string, required: true): string;
+function key(env: Env, name: string, required: false): string | null;
+function key(env: Env, name: string, required: boolean): string | null {
   const value = env[name]?.trim();
   if (!value) {
     if (required) throw new Error(`${name} is missing. Run "npm run setup" to generate one.`);
@@ -44,39 +55,45 @@ function key(env: Record<string, string | undefined>, name: string, required: bo
   return value;
 }
 
-export function readConfig(env: Record<string, string | undefined> = process.env): Config {
+export function readConfig(env: Env = process.env): Config | Server {
   const databaseUrl = env.DATABASE_URL?.trim();
   if (!databaseUrl) throw new Error("DATABASE_URL is missing. Any Postgres connection string works.");
   if (!env.FRONDBACK_URL) throw new Error("FRONDBACK_URL is missing, e.g. https://feedback.example.com");
-  const ownerEmails = list(env.FRONDBACK_OWNER_EMAILS).map((email) => email.toLowerCase());
-  if (!ownerEmails.length) throw new Error("FRONDBACK_OWNER_EMAILS is missing. Without it nobody can open the inbox.");
-
   const secret = key(env, "FRONDBACK_SECRET", true);
-  const identityKey = key(env, "FRONDBACK_IDENTITY_KEY", false);
-  const agentKey = key(env, "FRONDBACK_AGENT_KEY", false);
-  const keys = [secret, identityKey, agentKey].filter(Boolean);
-  if (new Set(keys).size !== keys.length) {
-    throw new Error("FRONDBACK_SECRET, FRONDBACK_IDENTITY_KEY and FRONDBACK_AGENT_KEY must all be different.");
-  }
 
   const resendKey = env.RESEND_API_KEY?.trim() || null;
   const smtpUrl = env.SMTP_URL?.trim() || null;
   const from = env.FRONDBACK_EMAIL_FROM?.trim();
   if ((resendKey || smtpUrl) && !from) throw new Error("FRONDBACK_EMAIL_FROM is missing, e.g. Feedback <feedback@example.com>");
 
-  return {
+  const server: Server = {
     databaseUrl,
     url: origin(env.FRONDBACK_URL, "FRONDBACK_URL"),
+    secret,
+    email: from && (resendKey || smtpUrl) ? { from, resendKey, smtpUrl } : null,
+    trustProxy: env.FRONDBACK_TRUST_PROXY === "1",
+    sourceUrl: env.FRONDBACK_SOURCE_URL?.trim() || "https://github.com/PalmtreeBranch/frondback",
+    production: env.NODE_ENV === "production" || Boolean(env.VERCEL),
+    hosted: env.FRONDBACK_HOSTED === "1",
+  };
+  // Projects are created on the site and kept in the database.
+  if (server.hosted) return server;
+
+  const ownerEmails = list(env.FRONDBACK_OWNER_EMAILS).map((email) => email.toLowerCase());
+  if (!ownerEmails.length) throw new Error("FRONDBACK_OWNER_EMAILS is missing. Without it nobody can open the inbox.");
+  const identityKey = key(env, "FRONDBACK_IDENTITY_KEY", false);
+  const agentKey = key(env, "FRONDBACK_AGENT_KEY", false);
+  const keys = [secret, identityKey, agentKey].filter(Boolean);
+  if (new Set(keys).size !== keys.length) {
+    throw new Error("FRONDBACK_SECRET, FRONDBACK_IDENTITY_KEY and FRONDBACK_AGENT_KEY must all be different.");
+  }
+  return {
+    ...server,
+    projectId: ONLY_PROJECT,
     name: env.FRONDBACK_NAME?.trim() || "this product",
     siteOrigins: list(env.FRONDBACK_SITE_URL).map((site) => origin(site, "FRONDBACK_SITE_URL")),
     ownerEmails,
-    secret,
     identityKey,
     agentKey,
-    email: from && (resendKey || smtpUrl) ? { from, resendKey, smtpUrl } : null,
-    trustProxy: env.FRONDBACK_TRUST_PROXY === "1",
-    onVercel: Boolean(env.VERCEL),
-    sourceUrl: env.FRONDBACK_SOURCE_URL?.trim() || "https://github.com/PalmtreeBranch/frondback",
-    production: env.NODE_ENV === "production" || Boolean(env.VERCEL),
   };
 }

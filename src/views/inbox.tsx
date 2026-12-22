@@ -1,6 +1,6 @@
 import type { Item, Kind, Message, Status } from "../store.ts";
-import { STATUSES } from "../store.ts";
-import { Layout, Notice, Paragraphs, statusLabel, When, type Page } from "./shared.tsx";
+import { KINDS, STATUSES } from "../store.ts";
+import { Chevron, kindLabel, Layout, Notice, Paragraphs, statusLabel, When, type Page } from "./shared.tsx";
 
 const who = (item: Item) => item.name || item.email || "Anonymous";
 
@@ -25,21 +25,20 @@ export function InboxPage(props: {
   };
   return (
     <Layout page={page} section="inbox" title={`Inbox | ${page.config.name} feedback`}>
-      <h1 class="page-title">Inbox</h1>
+      <h1>Inbox</h1>
       {props.notice ? <Notice>{props.notice}</Notice> : null}
-      <div class="filters">
-        <nav aria-label="Type" class="tabs">
+      <div class="bar">
+        <nav aria-label="Type" class="segments">
           <a href={href({ kind: undefined })} aria-current={!kind ? "page" : undefined}>
             Everything
           </a>
-          <a href={href({ kind: "bug" })} aria-current={kind === "bug" ? "page" : undefined}>
-            Bugs
-          </a>
-          <a href={href({ kind: "idea" })} aria-current={kind === "idea" ? "page" : undefined}>
-            Ideas
-          </a>
+          {KINDS.map((each) => (
+            <a href={href({ kind: each })} aria-current={kind === each ? "page" : undefined}>
+              {kindLabel(each)}s
+            </a>
+          ))}
         </nav>
-        <nav aria-label="State" class="tabs quiet">
+        <nav aria-label="State" class="quiet">
           <a href={href({ view: undefined })} aria-current={view === "active" ? "true" : undefined}>
             To do
           </a>
@@ -47,37 +46,33 @@ export function InboxPage(props: {
             Closed
           </a>
         </nav>
+        <form class="search" method="get" action="/inbox">
+          {kind ? <input type="hidden" name="kind" value={kind} /> : null}
+          {view === "closed" ? <input type="hidden" name="view" value="closed" /> : null}
+          <input name="q" type="search" value={search} aria-label="Search the inbox" placeholder="Search text, email or label" />
+          <button class="button secondary" type="submit">
+            Search
+          </button>
+        </form>
       </div>
-      <form class="search" method="get" action="/inbox">
-        {kind ? <input type="hidden" name="kind" value={kind} /> : null}
-        {view === "closed" ? <input type="hidden" name="view" value="closed" /> : null}
-        <label class="visually-hidden" for="q">
-          Search the inbox
-        </label>
-        <input id="q" name="q" type="search" value={search} placeholder="Search text, email or label" />
-        <button class="button secondary" type="submit">
-          Search
-        </button>
-      </form>
       {items.length ? (
-        <ul class="rows">
+        <ul class="group">
           {items.map((item) => (
             <li>
               <a class="row" href={`/inbox/${item.number}`}>
-                <span class="kind" data-kind={item.kind}>
-                  {item.kind === "bug" ? "Bug" : "Idea"}
-                </span>
-                <span class="row-main">
+                <span>
                   <strong>{item.title}</strong>
                   <span class="meta">
+                    <span>{kindLabel(item.kind)}</span>
                     <span>{who(item)}</span>
                     <When date={item.created_at} />
+                    {item.context.source ? <span>From {item.context.source}</span> : null}
                     {item.kind === "idea" ? <span>{item.votes === 1 ? "1 vote" : `${item.votes} votes`}</span> : null}
                     {!item.confirmed ? <span>Waiting for email confirmation</span> : null}
                     {item.hidden ? <span>Hidden</span> : null}
                     {item.pr_url ? <span>Has a pull request</span> : null}
                     {item.labels.map((label) => (
-                      <span class="label">{label}</span>
+                      <span class="tag">{label}</span>
                     ))}
                   </span>
                 </span>
@@ -90,10 +85,15 @@ export function InboxPage(props: {
           ))}
         </ul>
       ) : (
-        <div class="empty">
+        <div class="group"><div class="empty">
           <h2>{search ? "No matches" : view === "closed" ? "Nothing closed yet" : "All clear"}</h2>
           <p>{search ? "Try fewer words." : view === "closed" ? "Finished and declined items end up here." : "New feedback lands here, and you get an email."}</p>
-        </div>
+          {!search && view === "active" && !kind ? (
+            <a class="button secondary" href="/settings">
+              Add it to your product
+            </a>
+          ) : null}
+        </div></div>
       )}
       {pageNumber > 1 || hasMore ? (
         <nav class="pager" aria-label="Pages">
@@ -108,7 +108,7 @@ export function InboxPage(props: {
 const Proposal = ({ item }: { item: Item }) => {
   const proposal = item.proposal!;
   return (
-    <section class="proposal" aria-labelledby="proposal">
+    <section class="card pad proposal" aria-labelledby="proposal">
       <h2 id="proposal">Your agent suggests</h2>
       {proposal.reason ? <Paragraphs text={proposal.reason} /> : null}
       <form method="post" action={`/inbox/${item.number}/proposal`} class="form">
@@ -149,31 +149,37 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
   const canReply = item.kind === "idea" ? item.confirmed && !item.hidden : Boolean(item.email);
   return (
     <Layout page={page} section="inbox" title={`#${item.number} ${item.title}`}>
-      <a class="back" href="/inbox">
-        Inbox
-      </a>
       {notice ? <Notice>{notice}</Notice> : null}
       {error ? <Notice tone="error">{error}</Notice> : null}
+      <a class="back" href="/inbox">
+        <Chevron /> Inbox
+      </a>
       <div class="detail">
-        <div class="detail-main">
-          <header>
-            <p class="meta">
-              <span class="kind" data-kind={item.kind}>
-                {item.kind === "bug" ? "Bug" : "Idea"}
-              </span>
-              <span>#{item.number}</span>
-              <span>{who(item)}</span>
-              {item.verified ? null : <span>Not verified</span>}
-              <When date={item.created_at} />
-            </p>
-            <h1>{item.title}</h1>
+        <div class="stack">
+          <header class="title">
+            <div>
+              <p class="meta">
+                <span>
+                  {kindLabel(item.kind)} #{item.number}
+                </span>
+                <span>{who(item)}</span>
+                {item.verified ? null : <span>Not verified</span>}
+                <When date={item.created_at} />
+              </p>
+              <h1>{item.title}</h1>
+            </div>
           </header>
+          {context.question ? <p class="hint">Asked: {context.question}</p> : null}
           {item.merged_number ? (
             <Notice>
               Merged into <a href={`/inbox/${item.merged_number}`}>#{item.merged_number}</a>
             </Notice>
           ) : null}
-          <Paragraphs text={item.body} />
+          {item.body ? (
+            <div>
+              <Paragraphs text={item.body} />
+            </div>
+          ) : null}
           {item.has_screenshot ? (
             <a class="shot" href={`${action}/screenshot`}>
               <img src={`${action}/screenshot`} alt="Screenshot sent with this report" />
@@ -183,7 +189,7 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
           {context.logs?.length ? (
             <section>
               <h2>Console errors</h2>
-              <ol class="logs">
+              <ol class="group logs">
                 {context.logs.map((line) => (
                   <li>
                     <code>{line.message}</code>
@@ -195,8 +201,9 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
           {messages.length ? (
             <section>
               <h2>History</h2>
+              <div class="group">
               {messages.map((message) => (
-                <div class="reply" data-kind={message.kind}>
+                <div class="entry pad">
                   <p class="meta">
                     <strong>{message.kind === "reply" ? "Reply" : message.author === "agent" ? "Note from your agent" : "Private note"}</strong>
                     <When date={message.created_at} />
@@ -204,6 +211,7 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
                   <Paragraphs text={message.body} />
                 </div>
               ))}
+              </div>
             </section>
           ) : null}
           <section>
@@ -212,12 +220,12 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
               <label>
                 <span class="hint">
                   {!canReply
-                    ? item.kind === "bug"
-                      ? "There is no email address to reply to, so this stays private."
-                      : "This idea isn't on the board, so this stays private."
+                    ? item.kind === "idea"
+                      ? "This idea isn't on the board, so this stays private."
+                      : "There is no email address to reply to, so this stays private."
                     : item.kind === "idea"
                       ? "A reply shows on the public board and is emailed to the person who posted."
-                      : "A reply is emailed to the person who reported this."}
+                      : "A reply is emailed to the person who wrote this."}
                 </span>
                 <textarea name="body" rows={4} required maxlength={5000} aria-label="Message"></textarea>
               </label>
@@ -234,8 +242,8 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
             </form>
           </section>
         </div>
-        <aside class="detail-side">
-          <form method="post" action={`${action}/status`} class="form">
+        <aside class="group">
+          <form method="post" action={`${action}/status`} class="form pad">
             <label>
               Status
               <select name="status">
@@ -250,7 +258,7 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
               Save status
             </button>
           </form>
-          <form method="post" action={`${action}/labels`} class="form">
+          <form method="post" action={`${action}/labels`} class="form pad">
             <label>
               <span>
                 Labels <small>Separate with commas</small>
@@ -261,8 +269,8 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
               Save labels
             </button>
           </form>
-          <div class="form">
-            <span>Hand it to your agent</span>
+          <div class="form pad">
+            <span class="field">Hand it to your agent</span>
             <button
               class="button secondary"
               type="button"
@@ -271,7 +279,7 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
               Copy prompt
             </button>
           </div>
-          <dl class="facts">
+          <dl class="facts pad">
             {item.pr_url ? (
               <>
                 <dt>Pull request</dt>
@@ -298,6 +306,18 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
                 </dd>
               </>
             ) : null}
+            {context.source ? (
+              <>
+                <dt>Opened from</dt>
+                <dd>{context.source}</dd>
+              </>
+            ) : null}
+            {Object.entries(context.details ?? {}).map(([name, value]) => (
+              <>
+                <dt>{name}</dt>
+                <dd>{value}</dd>
+              </>
+            ))}
             {(["browser", "screen", "language", "version"] as const).map((key) =>
               context[key] ? (
                 <>
@@ -308,7 +328,7 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
             )}
           </dl>
           {item.kind === "idea" && item.confirmed && !item.merged_number ? (
-            <form method="post" action={`${action}/hidden`} class="form">
+            <form method="post" action={`${action}/hidden`} class="form pad">
               <input type="hidden" name="hidden" value={item.hidden ? "0" : "1"} />
               <button class="button secondary" type="submit">
                 {item.hidden ? "Show on the board" : "Hide from the board"}

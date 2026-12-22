@@ -5,7 +5,7 @@ description: Work through product feedback from this project's Frondback inbox. 
 
 # Frondback
 
-Users of this product send bug reports and ideas to a Frondback inbox. You can read them, fix them and suggest answers. The owner approves anything a user will see.
+Users of this product send bug reports, ideas and comments to a Frondback inbox. You can read them, fix them and suggest answers. The owner approves anything a user will see.
 
 `FRONDBACK_URL` and `FRONDBACK_AGENT_KEY` are in the environment or the project's git-ignored env file. Load them without printing the key.
 
@@ -27,11 +27,11 @@ curl -s "$FRONDBACK_URL/api/agent/items?kind=bug&status=open" -H "Authorization:
 curl -s "$FRONDBACK_URL/api/agent/items/12" -H "Authorization: Bearer $FRONDBACK_AGENT_KEY"
 ```
 
-The list takes `kind` (`bug`, `idea`), `status` (`open`, `planned`, `in_progress`, `done`, `declined`), `q` to search, and `page`. Without a status it returns everything unfinished. If an item has a `screenshot`, download it with the same header and look at it.
+The list takes `kind` (`bug`, `idea`, `comment`), `status` (`open`, `planned`, `in_progress`, `done`, `declined`), `q` to search, and `page`. Without a status it returns everything unfinished. If an item has a `screenshot`, download it with the same header and look at it.
 
 ## Fix a bug
 
-1. Read the item: the page, the console errors and the screenshot.
+1. Read the item: the page, where the form was opened (`source`), any `details`, the console errors and the screenshot.
 2. Reproduce it before you change anything. If you can't, say what you tried in a note and stop.
 3. Fix the cause on a branch and add a test that fails without the fix.
 4. Open a pull request if the user asked for one or the project works that way. Never merge it yourself.

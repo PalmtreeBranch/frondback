@@ -55,7 +55,7 @@ That writes `.env` with three new keys. Fill in the rest. `.env.example` explain
 
 ## 4. The database
 
-Any Postgres works. Frondback creates its own tables, in a schema called `frondback`, the first time it runs.
+Any Postgres from version 15 works. Frondback creates its own tables, in a schema called `frondback`, the first time it runs.
 
 If it shares the product's database, give it a user that can only reach its own tables. Have the user run this in their SQL editor, with a long random password made of letters and digits:
 
@@ -99,66 +99,26 @@ It listens on `127.0.0.1:3000`. Put it behind the server's existing reverse prox
 
 ## 6. Add it to the product
 
-**The button.** Load this on every page except the private ones from step 1, using the framework's own way to add a script:
+Copy `FRONDBACK_URL`, `FRONDBACK_IDENTITY_KEY` and `FRONDBACK_AGENT_KEY` from `.env` into the product's git-ignored local env file, without printing them. Use the real address as `FRONDBACK_URL`.
 
-```html
-<script src="https://feedback.example.com/widget.js" defer></script>
-```
+Then follow [CONNECT.md](CONNECT.md). It covers the button, forms inside pages, questions, errors, signed-in users and the skill for the inbox. Your install serves the same file at `/connect.md`, with its own address filled in.
 
-| Attribute | What it does |
-| --- | --- |
-| `data-identity-url` | An address on the product that returns the signed-in user, see below |
-| `data-position` | `left` puts the button in the left corner. Use it if something else sits on the right |
-| `data-launcher` | `none` hides the button, so your own can call `window.Frondback.open()` |
-| `data-version` | The product's release or commit, sent with bug reports |
+## 7. Check it
 
-If a page has its own bar fixed to the bottom, lift the button above it from the product's CSS, for example `body:has(.action-bar) { --frondback-bottom: 96px; }`. The button never shows in print.
-
-Mark anything on the page that must never be in a screenshot with `data-frondback-mask`. Everything typed into fields is covered already.
-
-**Signed-in users.** Skip this if the product has no accounts. Otherwise add a server route, such as `/api/frondback`, that returns `{ "token": "..." }` for the signed-in user and `{ "token": null }` for everyone else. The token is a JWT signed with HS256 and `FRONDBACK_IDENTITY_KEY`:
-
-```js
-import { createHmac } from "node:crypto";
-
-export function frondbackToken(user) {
-  const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
-  const body = `${part({ alg: "HS256", typ: "JWT" })}.${part({
-    sub: user.id,
-    email: user.email,
-    exp: Math.floor(Date.now() / 1000) + 600,
-  })}`;
-  return `${body}.${createHmac("sha256", process.env.FRONDBACK_IDENTITY_KEY).update(body).digest("base64url")}`;
-}
-```
-
-Read the user from the session on the server, never from the request. Only include `email` if the product has verified it. Send `Cache-Control: no-store`. Add `FRONDBACK_IDENTITY_KEY` to the product's server environment, and point `data-identity-url` at the route.
-
-**Content-Security-Policy.** If the product has one, allow the feedback address in `script-src` and `connect-src`, and `data:` in `img-src`.
-
-**Privacy policy.** Tell the user what is stored so they can mention it: what the person writes, their email if they give it, and for bug reports the page address, browser, recent console errors and an optional screenshot.
-
-## 7. Let the agent work the inbox
-
-Copy `skills/frondback` into the product's skills folder (`.claude/skills/` for Claude Code). Add these to the product's git-ignored local env file:
-
-```
-FRONDBACK_URL=https://feedback.example.com
-FRONDBACK_AGENT_KEY=
-```
-
-## 8. Check it
-
-Do all of these and report what you saw:
-
-1. `/health` on the new address says `true` for `database`, `email` and `widget`.
-2. The button shows on the product, and a test bug with a screenshot arrives in `/inbox` after the owner signs in by email.
-3. That bug is not on the public board.
-4. A test idea is on the board.
-5. If you added signed-in users, the widget doesn't ask them for an email.
-
-Delete the test items. Then tell the user the board and inbox addresses, what you changed in the product, and anything you could not check.
+`/health` on the new address must say `true` for `database` and `email`. Then do the checks at the end of CONNECT.md, and tell the user the board and inbox addresses.
 
 ## Updating later
 
 Pull the latest version and deploy again. The database updates itself on the first request.
+
+## Hosting it for others
+
+With `FRONDBACK_HOSTED=1`, one install serves many products. People create a project on the main address, and each project gets its own address below it.
+
+- `FRONDBACK_URL` is the main address, such as `https://example.com`.
+- Point a wildcard domain (`*.example.com`) at the same install. On Vercel that needs the domain's nameservers to be Vercel's.
+- Email has to work, because creating a project is confirmed by email.
+- `FRONDBACK_SECRET` makes every project's keys. If you change it, all projects have to connect again.
+- Leave out `FRONDBACK_NAME`, `FRONDBACK_SITE_URL`, `FRONDBACK_OWNER_EMAILS`, `FRONDBACK_IDENTITY_KEY` and `FRONDBACK_AGENT_KEY`. They live in each project's settings.
+
+To stop a project, set `suspended_at` on its row in `frondback.projects`.

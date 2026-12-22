@@ -1,4 +1,4 @@
-import type { Context, Kind, LogLine, Screenshot } from "./store.ts";
+import { KINDS, type Context, type Kind, type LogLine, type Screenshot } from "./store.ts";
 import { normalizeEmail } from "./crypto.ts";
 
 export class InvalidInput extends Error {}
@@ -27,15 +27,29 @@ function parseScreenshot(value: unknown): Screenshot | null {
   return { mime, data };
 }
 
+/** Where the form was opened. The product sets it, so it is kept for ideas too. */
+const parseSource = (value: unknown): Context => {
+  const source = text((value as { source?: unknown } | null)?.source, 80);
+  return source ? { source } : {};
+};
+
 function parseContext(value: unknown): Context {
   if (!value || typeof value !== "object") return {};
   const raw = value as Record<string, unknown>;
-  const context: Context = {};
+  const context: Context = parseSource(raw);
   const page = text(raw.page, 2000);
   if (/^https?:\/\//i.test(page)) context.page = page;
-  for (const [key, max] of [["browser", 400], ["screen", 60], ["language", 40], ["version", 120]] as const) {
+  for (const [key, max] of [["browser", 400], ["screen", 60], ["language", 40], ["version", 120], ["question", 200]] as const) {
     const part = text(raw[key], max);
     if (part) context[key] = part;
+  }
+  if (raw.details && typeof raw.details === "object") {
+    const details = Object.entries(raw.details).slice(0, 20).flatMap(([name, detail]) => {
+      const key = text(name, 60);
+      const value = text(["string", "number", "boolean"].includes(typeof detail) ? String(detail) : "", 500);
+      return key && value ? [[key, value] as const] : [];
+    });
+    if (details.length) context.details = Object.fromEntries(details);
   }
   if (Array.isArray(raw.logs)) {
     context.logs = raw.logs.slice(-20).flatMap((entry): LogLine[] => {
@@ -73,22 +87,23 @@ export type Submission = {
 export function parseSubmission(input: unknown): Submission {
   if (!input || typeof input !== "object") throw new InvalidInput("Send a JSON object.");
   const raw = input as Record<string, unknown>;
-  if (raw.kind !== "bug" && raw.kind !== "idea") throw new InvalidInput('"kind" must be "bug" or "idea".');
+  const kind = KINDS.find((each) => each === raw.kind);
+  if (!kind) throw new InvalidInput('"kind" must be "bug", "idea" or "comment".');
   const { title, body } = splitTitle(text(raw.title, 140), text(raw.body, 5000));
-  if (title.length < 3) throw new InvalidInput("Write a few words about what happened or what you would like.");
+  if (title.length < 3) throw new InvalidInput("Write a few words first.");
 
   const rawEmail = text(raw.email, 254);
   const email = rawEmail ? normalizeEmail(rawEmail) : null;
   if (rawEmail && !email) throw new InvalidInput("That email address doesn't look right.");
 
   return {
-    kind: raw.kind,
+    kind,
     title,
     body,
     email,
-    publicName: raw.kind === "idea" ? text(raw.name, 60) || null : null,
+    publicName: kind === "idea" ? text(raw.name, 60) || null : null,
     // Ideas are public, so nothing private is collected with them.
-    context: raw.kind === "idea" ? {} : parseContext(raw.context),
-    screenshot: raw.kind === "idea" ? null : parseScreenshot(raw.screenshot),
+    context: kind === "idea" ? parseSource(raw.context) : parseContext(raw.context),
+    screenshot: kind === "idea" ? null : parseScreenshot(raw.screenshot),
   };
 }

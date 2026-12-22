@@ -1,32 +1,37 @@
-import { createHash } from "node:crypto";
-import { Hono, type Context as HonoContext } from "hono";
-import { bodyLimit } from "hono/body-limit";
+import { Hono, type MiddlewareHandler } from "hono";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
-import type { HtmlEscapedString } from "hono/utils/html";
-import appJs from "asset:app.js";
-import familjen from "asset:familjen-500.woff2";
-import inter400 from "asset:inter-400.woff2";
-import inter500 from "asset:inter-500.woff2";
-import styles from "asset:styles.css";
+import connectGuide from "asset:CONNECT.md";
+import skill from "asset:SKILL.md";
 import widgetJs from "asset:widget.js";
 import screenshotJs from "asset:widget-screenshot.js";
 import { agentApi } from "./agent.ts";
-import type { Config } from "./config.ts";
+import { list, type Config } from "./config.ts";
 import { normalizeEmail, pseudonym, seal, unseal, verifyIdentity } from "./crypto.ts";
-import { sendMail } from "./email.ts";
-import { STATUSES, type Item, type Kind, type Person, type Status, type Store } from "./store.ts";
+import { sendMail, type Mail } from "./email.ts";
+import { asset, assetVersion, basics, form, network, render, sameOriginPosts, SHORT, type Ctx, type Env, type Status as HttpStatus } from "./http.ts";
+import { cleanName, siteOrigins } from "./projects.ts";
+import { KINDS, STATUSES, type Item, type Kind, type Person, type Status, type Store } from "./store.ts";
 import { cleanLabels, InvalidInput, parseSubmission } from "./submission.ts";
 import { BoardPage, IdeaPage, LinkPage, MessagePage, NewIdeaPage, SignInPage, type IdeaForm } from "./views/board.tsx";
 import { InboxPage, ItemPage } from "./views/inbox.tsx";
-import { RETURN, STEM, type Page, type Viewer } from "./views/shared.tsx";
+import { SettingsPage, type ProjectForm } from "./views/settings.tsx";
+import { kindLabel, type Page, type Viewer } from "./views/shared.tsx";
 
 type Session = { personId: string; email: string; exp: number };
-export type Env = { Bindings: { clientIp?: string } };
-type Ctx = HonoContext<Env>;
+
+/** What an owner can change on the hosted version. A self-hosted install is set up in its environment. */
+export type Account = {
+  save(input: { name: string; siteOrigins: string[]; ownerEmails: string[] }): Promise<void>;
+  newKeys(): Promise<void>;
+  confirm(): Promise<void>;
+  delete(): Promise<void>;
+};
 
 const SESSION_DAYS = 30;
 const PAGE_SIZE = 30;
-const assetVersion = createHash("sha256").update(styles).update(appJs).digest("hex").slice(0, 10);
+/** Keeps one hosted project from using up the shared mail service or database. */
+const HOSTED_MAIL_PER_DAY = 100;
+const HOSTED_ITEMS_PER_MONTH = 1000;
 
 const NOTICES: Record<string, string> = {
   posted: "Your idea is on the board.",
@@ -41,6 +46,9 @@ const NOTICES: Record<string, string> = {
   approved: "Approved.",
   dismissed: "Suggestion dismissed.",
   deleted: "Deleted.",
+  welcome: "Your project is ready. Add it to your product below.",
+  saved: "Saved.",
+  keys: "New keys made. The old ones no longer work.",
 };
 
 /** Only paths on this site, so a crafted link can't send people elsewhere. */
@@ -53,17 +61,7 @@ function localPath(value: unknown, fallback = "/"): string {
 const positive = (value: unknown) => (typeof value === "string" && /^[1-9]\d{0,8}$/.test(value) ? Number(value) : null);
 const isStatus = (value: unknown): value is Status => STATUSES.includes(value as Status);
 
-/** One IPv6 customer usually holds a whole /64, so count that as one visitor. */
-function network(ip = "unknown") {
-  if (!ip.includes(":") || ip.includes(".")) return ip;
-  const [head = "", tail] = ip.split("::");
-  const left = head.split(":").filter(Boolean);
-  const right = tail?.split(":").filter(Boolean) ?? [];
-  const zeros = tail === undefined ? 0 : 8 - left.length - right.length;
-  return [...left, ...Array<string>(Math.max(0, zeros)).fill("0"), ...right].slice(0, 4).join(":");
-}
-
-export function createApp(config: Config, store: Store) {
+export function createApp(config: Config, store: Store, account?: Account) {
   const app = new Hono<Env>();
   const origin = new URL(config.url).origin;
   const secure = config.url.startsWith("https://");
@@ -76,9 +74,7 @@ export function createApp(config: Config, store: Store) {
     return session && { personId: session.personId, email: session.email, owner: config.ownerEmails.includes(session.email) };
   };
   const pageOf = (c: Ctx): Page => ({ config, viewer: viewerOf(c), assetVersion });
-  const render = (c: Ctx, view: unknown, status: 200 | 400 | 403 | 404 | 429 | 503 = 200) =>
-    c.html(("<!doctype html>" + String(view)) as string as HtmlEscapedString, status);
-  const message = (c: Ctx, status: 200 | 400 | 403 | 404 | 429 | 503, title: string, body: string, action?: { href: string; label: string }) =>
+  const message = (c: Ctx, status: HttpStatus, title: string, body: string, action?: { href: string; label: string }) =>
     render(c, <MessagePage page={pageOf(c)} title={title} body={body} action={action} />, status);
   const notFound = (c: Ctx) =>
     message(c, 404, "Not found", "This page doesn't exist, or it isn't public.", { href: "/", label: "See all ideas" });
@@ -98,13 +94,15 @@ export function createApp(config: Config, store: Store) {
   const allowIp = (c: Ctx, action: string, max: number, minutes = 60) =>
     store.allow(`${action}:${pseudonym(config.secret, network(c.env?.clientIp))}`, max, minutes);
 
+  const mail = async (input: Mail) => (!account || (await store.allow("mail", HOSTED_MAIL_PER_DAY, 24 * 60))) && sendMail(config, input);
+
   /** Mail that a visitor can trigger to an address they typed, so it is capped per address and overall. */
   const sendLink = async (input: { purpose: "sign_in" | "publish"; email: string; itemId?: string; next?: string }) => {
     if (!(await store.allow(`link:${pseudonym(config.secret, input.email)}`, 5, 60))) return false;
     if (!(await store.allow("link:all", 200, 60))) return false;
     const publish = input.purpose === "publish";
     const token = await store.createLink({ ...input, minutes: publish ? 24 * 60 : 20 });
-    return sendMail(config, {
+    return mail({
       to: input.email,
       subject: publish ? `Confirm your idea for ${config.name}` : `Sign in to ${config.name} feedback`,
       text: publish
@@ -118,11 +116,13 @@ export function createApp(config: Config, store: Store) {
 
   const notifyOwners = async (item: { number: number; kind: Kind; title: string; body: string }) => {
     if (!(await store.allow("notify", 30, 60))) return;
+    // On the hosted version, nobody gets mail because a stranger listed them as an owner.
+    const owners = account ? await store.signedIn(config.ownerEmails) : config.ownerEmails;
     await Promise.all(
-      config.ownerEmails.map((to) =>
-        sendMail(config, {
+      owners.map((to) =>
+        mail({
           to,
-          subject: `${item.kind === "bug" ? "Bug" : "Idea"}: ${item.title}`,
+          subject: `${kindLabel(item.kind)}: ${item.title}`,
           text: item.body ? `${item.title}\n\n${item.body}` : item.title,
           link: { label: "Open in your inbox", url: `${config.url}/inbox/${item.number}` },
         }),
@@ -134,7 +134,7 @@ export function createApp(config: Config, store: Store) {
   const sendReply = async (item: Item, body: string) => {
     await store.addMessage(item.id, "reply", "owner", body);
     if (!item.email) return true;
-    return sendMail(config, {
+    return mail({
       to: item.email,
       subject: `Re: ${item.title}`,
       text: `You wrote to ${config.name}: "${item.title}"\n\n${body}`,
@@ -142,60 +142,22 @@ export function createApp(config: Config, store: Store) {
     });
   };
 
-  // Every request
-
-  app.use(async (c, next) => {
-    await next();
-    c.header("X-Content-Type-Options", "nosniff");
-    c.header("Referrer-Policy", "same-origin");
-    if (secure) c.header("Strict-Transport-Security", "max-age=31536000");
-    if (c.res.headers.get("content-type")?.startsWith("text/html")) {
-      c.header("Cache-Control", "private, no-store");
-      c.header(
-        "Content-Security-Policy",
-        "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self' data:; script-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-      );
-    }
-  });
-  app.use(bodyLimit({ maxSize: 4_000_000, onError: (c) => c.json({ error: "That is too large. The limit is 4 MB." }, 413) }));
-  app.onError((error, c) => {
-    console.error(`${c.req.method} ${c.req.path}`, error);
-    if (c.req.path.startsWith("/api/")) return c.json({ error: "Something went wrong. Try again in a moment." }, 500);
-    return c.text("Something went wrong. Try again in a moment.", 500);
-  });
+  basics(app, config);
   app.notFound((c) => (c.req.path.startsWith("/api/") ? c.json({ error: "Not found" }, 404) : notFound(c)));
 
-  // Assets
-
-  const asset = (path: string, body: string | Uint8Array, type: string, cache: string, crossOrigin = false) =>
-    app.get(path, (c) =>
-      c.body(body as string, 200, {
-        "Content-Type": type,
-        "Cache-Control": cache,
-        ...(crossOrigin ? { "Access-Control-Allow-Origin": "*", "Cross-Origin-Resource-Policy": "cross-origin" } : {}),
-      }),
-    );
-  const forever = "public, max-age=31536000, immutable";
-  const short = "public, max-age=300, stale-while-revalidate=86400";
-  asset("/styles.css", styles, "text/css; charset=utf-8", forever);
-  asset("/app.js", appJs, "text/javascript; charset=utf-8", forever);
-  asset("/fonts/familjen-500.woff2", familjen, "font/woff2", forever, true);
-  asset("/fonts/inter-400.woff2", inter400, "font/woff2", forever, true);
-  asset("/fonts/inter-500.woff2", inter500, "font/woff2", forever, true);
   asset(
-    "/icon.svg",
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96"><rect width="96" height="96" rx="22" fill="#090c0a"/><g transform="translate(12 12) scale(.75)"><path fill="#fafbfa" d="${STEM}"/><path fill="#49d063" d="${RETURN}"/></g></svg>`,
-    "image/svg+xml",
-    short,
-  );
-  asset(
+    app,
     "/widget.js",
     widgetJs.replace('"__FRONDBACK_CONFIG__"', () => JSON.stringify({ url: config.url, name: config.name })),
     "text/javascript; charset=utf-8",
-    short,
+    SHORT,
     true,
   );
-  asset("/widget-screenshot.js", screenshotJs, "text/javascript; charset=utf-8", short, true);
+  asset(app, "/widget-screenshot.js", screenshotJs, "text/javascript; charset=utf-8", SHORT, true);
+
+  // What a coding agent reads to add this inbox to a product. Nothing secret is in here.
+  asset(app, "/connect.md", connectGuide.replaceAll("https://feedback.example.com", config.url), "text/markdown; charset=utf-8", "no-cache");
+  asset(app, "/skill.md", skill, "text/markdown; charset=utf-8", "no-cache");
 
   app.get("/health", async (c) => {
     c.header("Cache-Control", "no-store");
@@ -217,10 +179,14 @@ export function createApp(config: Config, store: Store) {
 
   // Submissions from the widget
 
+  const full = async () => Boolean(account) && !(await store.allow("items", HOSTED_ITEMS_PER_MONTH, 30 * 24 * 60));
+
   const corsHeaders = (c: Ctx): boolean => {
     const from = c.req.header("origin");
     c.header("Vary", "Origin");
-    if (!from || (from !== origin && !config.siteOrigins.includes(from))) return false;
+    // Anyone can develop against it on their own machine. This header only guides browsers, it isn't a lock.
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(from ?? "");
+    if (!from || (from !== origin && !local && !config.siteOrigins.includes(from))) return false;
     c.header("Access-Control-Allow-Origin", from);
     c.header("Access-Control-Allow-Methods", "POST");
     c.header("Access-Control-Allow-Headers", "authorization, content-type");
@@ -230,7 +196,7 @@ export function createApp(config: Config, store: Store) {
   app.options("/api/feedback", (c) => (corsHeaders(c) ? c.body(null, 204) : c.body(null, 403)));
 
   app.post("/api/feedback", async (c) => {
-    if (!corsHeaders(c)) return c.json({ error: "This site isn't listed in FRONDBACK_SITE_URL." }, 403);
+    if (!corsHeaders(c)) return c.json({ error: account ? "This site isn't listed in the project's settings." : "This site isn't listed in FRONDBACK_SITE_URL." }, 403);
     if (!(await allowIp(c, "feedback", 15))) return c.json({ error: "You have sent a lot in a short time. Try again in an hour." }, 429);
 
     const input = (await c.req.json().catch(() => null)) as { website?: unknown } | null;
@@ -246,6 +212,8 @@ export function createApp(config: Config, store: Store) {
     const token = c.req.header("authorization")?.replace(/^Bearer /, "");
     const identity = token && config.identityKey ? verifyIdentity(config.identityKey, token) : null;
     if (token && !identity) return c.json({ error: "Your session has expired. Reload the page and try again.", code: "identity" }, 401);
+
+    if (await full()) return c.json({ error: "This inbox is full for now. Try again later." }, 429);
 
     let person: Person | null = null;
     if (identity) person = await store.personByIdentity(identity);
@@ -281,19 +249,16 @@ export function createApp(config: Config, store: Store) {
 
   if (config.agentKey) app.route("/api/agent", agentApi(config, store));
 
-  // Pages. Browsers send Origin on every form post, so this stops other sites from posting as you.
-
-  app.use(async (c, next) => {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.header("origin") !== origin) {
-      return message(c, 403, "That didn't work", "The form was sent from another address. Open the page again and retry.");
-    }
-    await next();
+  /** Swaps a one-time setup code for the keys, as lines for an env file, so they never pass through a chat. */
+  app.post("/api/connect", async (c) => {
+    c.header("Cache-Control", "no-store");
+    if (!(await allowIp(c, "connect", 20))) return c.text("# Too many tries. Wait an hour.\n", 429);
+    const code = c.req.header("authorization")?.replace(/^Bearer /, "") ?? "";
+    if (!account || !(await store.useLink(code, ["connect"]))) return c.text("# This setup code has expired. Make a new one in the settings.\n", 401);
+    return c.text(`\nFRONDBACK_URL=${config.url}\nFRONDBACK_IDENTITY_KEY=${config.identityKey}\nFRONDBACK_AGENT_KEY=${config.agentKey}\n`);
   });
 
-  const form = async (c: Ctx) => {
-    const data = await c.req.parseBody();
-    return (key: string) => (typeof data[key] === "string" ? (data[key] as string) : "");
-  };
+  sameOriginPosts(app, origin, (c) => message(c, 403, "That didn't work", "The form was sent from another address. Open the page again and retry."));
 
   app.get("/", async (c) => {
     const status = c.req.query("status");
@@ -344,6 +309,7 @@ export function createApp(config: Config, store: Store) {
     }
     if (!page.viewer && !submission.email) return fail("Add your email so we can confirm the post.", 400);
     if (!page.viewer && !canEmail) return fail("Ideas can't be confirmed right now, because email isn't set up.", 503);
+    if (await full()) return fail("This board is full for now. Try again later.", 429);
 
     const person = page.viewer
       ? await store.personByEmail(page.viewer.email, { verified: true })
@@ -419,14 +385,15 @@ export function createApp(config: Config, store: Store) {
   app.get("/link", async (c) => {
     const token = c.req.query("token") ?? "";
     const purpose = await store.linkPurpose(token);
-    return purpose ? render(c, <LinkPage page={pageOf(c)} token={token} publish={purpose === "publish"} />) : expired(c);
+    return purpose && purpose !== "connect" ? render(c, <LinkPage page={pageOf(c)} token={token} publish={purpose === "publish"} />) : expired(c);
   });
 
   app.post("/link", async (c) => {
     const get = await form(c);
-    const link = await store.useLink(get("token"));
+    const link = await store.useLink(get("token"), ["sign_in", "publish"]);
     if (!link) return expired(c);
     const person = await store.personByEmail(link.email, { verified: true });
+    await store.markSignedIn(person.id);
     signIn(c, person);
     if (link.purpose === "publish" && link.item_id) {
       const number = await store.publishIdea(link.item_id, person.id);
@@ -436,6 +403,7 @@ export function createApp(config: Config, store: Store) {
       return c.redirect(`/ideas/${number}?notice=posted`, 303);
     }
     const owner = config.ownerEmails.includes(link.email);
+    if (owner) await account?.confirm();
     return c.redirect(owner && (!link.next || link.next === "/") ? "/inbox" : localPath(link.next), 303);
   });
 
@@ -446,21 +414,62 @@ export function createApp(config: Config, store: Store) {
 
   // The inbox. Everything below is for owners only.
 
-  const inbox = new Hono<Env>();
-  inbox.use(async (c, next) => {
+  const ownersOnly: MiddlewareHandler<Env> = async (c, next) => {
     const viewer = viewerOf(c);
     if (!viewer) return c.redirect(`/sign-in?next=${encodeURIComponent(c.req.method === "GET" ? c.req.path : "/inbox")}`, 303);
     if (!viewer.owner) return message(c, 403, "This inbox isn't yours", `${viewer.email} is not one of the owners.`, { href: "/", label: "See all ideas" });
     await next();
-  });
+  };
 
+  const settings = (c: Ctx, extra: { code?: string; form?: ProjectForm; error?: string } = {}, status: HttpStatus = 200) =>
+    render(c, <SettingsPage page={pageOf(c)} hosted={Boolean(account)} notice={noticeOf(c)} {...extra} />, status);
+  app.use("/settings", ownersOnly);
+  app.use("/settings/*", ownersOnly);
+  app.get("/settings", (c) => settings(c));
+  if (account) {
+    app.post("/settings/code", async (c) => settings(c, { code: await store.createLink({ purpose: "connect", email: viewerOf(c)!.email, minutes: 60 }) }));
+    app.post("/settings/project", async (c) => {
+      const get = await form(c);
+      const values: ProjectForm = { name: get("name"), sites: get("sites"), owners: get("owners") };
+      try {
+        const name = cleanName(values.name);
+        const sites = siteOrigins(list(values.sites));
+        const owners = list(values.owners).map((value) => {
+          const email = normalizeEmail(value);
+          if (!email) throw new InvalidInput(`"${value.slice(0, 60)}" doesn't look like an email address.`);
+          return email;
+        });
+        if (!owners.includes(viewerOf(c)!.email)) throw new InvalidInput("Keep your own email in the list, or you lose access.");
+        if (owners.length > 20) throw new InvalidInput("A project can have 20 owners.");
+        await account.save({ name, siteOrigins: sites, ownerEmails: [...new Set(owners)] });
+      } catch (error) {
+        if (error instanceof InvalidInput) return settings(c, { form: values, error: error.message }, 400);
+        throw error;
+      }
+      return c.redirect("/settings?notice=saved", 303);
+    });
+    app.post("/settings/keys", async (c) => {
+      await account.newKeys();
+      return c.redirect("/settings?notice=keys", 303);
+    });
+    app.post("/settings/delete", async (c) => {
+      const get = await form(c);
+      if (get("confirm").trim().toLowerCase() !== config.name.toLowerCase()) return settings(c, { error: `Type ${config.name} to delete the project.` }, 400);
+      await account.delete();
+      deleteCookie(c, cookieName, { path: "/", secure });
+      return message(c, 200, "Deleted", "The project and everything in it is gone.");
+    });
+  }
+
+  const inbox = new Hono<Env>();
+  inbox.use(ownersOnly);
   inbox.get("/", async (c) => {
-    const kind = c.req.query("kind");
+    const kind = KINDS.find((each) => each === c.req.query("kind"));
     const view = c.req.query("view") === "closed" ? "closed" : "active";
     const search = (c.req.query("q") ?? "").trim().slice(0, 100);
     const pageNumber = positive(c.req.query("page")) ?? 1;
     const items = await store.items({
-      kind: kind === "bug" || kind === "idea" ? kind : undefined,
+      kind,
       statuses: view === "closed" ? ["done", "declined"] : ["open", "planned", "in_progress"],
       search,
       limit: PAGE_SIZE + 1,
@@ -471,7 +480,7 @@ export function createApp(config: Config, store: Store) {
       <InboxPage
         page={pageOf(c)}
         items={items.slice(0, PAGE_SIZE)}
-        kind={kind === "bug" || kind === "idea" ? kind : undefined}
+        kind={kind}
         view={view}
         search={search}
         pageNumber={pageNumber}

@@ -21,7 +21,7 @@ export async function capture(): Promise<string> {
     timeout: 8000,
     backgroundColor: background ?? "#fff",
     style: { transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)`, transformOrigin: "0 0", width: `${width}px`, height: `${page.scrollHeight}px` },
-    filter: (node) => !(node instanceof Element && (node.localName === "frondback-widget" || node.localName === "iframe")),
+    filter: (node) => !(node instanceof Element && (node.localName.startsWith("frondback-") || node.localName === "iframe")),
   });
 
   const scale = Math.min(1, MAX_EDGE / Math.max(width, height));

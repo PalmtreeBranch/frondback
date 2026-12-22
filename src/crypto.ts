@@ -12,6 +12,9 @@ export const randomToken = () => randomBytes(32).toString("base64url");
 export const hashToken = (token: string) => createHash("sha256").update(token).digest("hex");
 export const pseudonym = (secret: string, value: string) => hmac(secret, `limit:${value}`).toString("base64url").slice(0, 22);
 
+/** A key for one project, made from the install's secret, so the database never holds one. */
+export const deriveKey = (secret: string, purpose: string) => hmac(secret, `key:${purpose}`).toString("base64url");
+
 /** Signs a session cookie value. */
 export function seal(secret: string, payload: object): string {
   const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
