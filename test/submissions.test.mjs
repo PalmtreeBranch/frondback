@@ -63,6 +63,15 @@ test("context, logs and screenshots are never kept with an idea", async () => {
   assert.deepEqual([row.context, row.shots], [{}, 0]);
 });
 
+test("a numbered user is the same person as a number and as text", async () => {
+  for (const sub of [4182, "4182"]) {
+    const sent = await t.send({ kind: "bug", body: "Hello there" }, { token: identity({ sub, email: "numbered@people.test" }), ...fresh() });
+    assert.equal(sent.status, 201);
+  }
+  const rows = await t.sql`select email from frondback.people where external_id = '4182'`;
+  assert.equal(rows.length, 1);
+});
+
 test("identity tokens that are forged, expired, endless or unsigned are refused", async () => {
   const now = Math.floor(Date.now() / 1000);
   const none = (() => {

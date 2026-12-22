@@ -1,4 +1,4 @@
-# Frondback with its own Postgres. Fill in .env first (npm run setup makes the keys).
+# Frondback with its own Postgres. Fill in .env first. For a Postgres you already have, use compose.own-db.yaml.
 services:
   frondback:
     build: .
@@ -7,6 +7,7 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: postgres://postgres:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env, letters and digits only}@db:5432/postgres
+      FRONDBACK_TRUST_PROXY: "1"
     depends_on:
       db: { condition: service_healthy }
   db:

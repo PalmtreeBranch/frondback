@@ -36,7 +36,8 @@ Without email, bug reports still arrive. Signing in and posting ideas don't work
 
 | Name | What it is |
 | --- | --- |
-| `FRONDBACK_TRUST_PROXY` | Set to `1` behind your own reverse proxy, if it sets `x-forwarded-for`. Leave it out on Vercel |
+| `FRONDBACK_TRUST_PROXY` | Set to `1` behind your own reverse proxy, which has to set `x-forwarded-for`. Without it, all visitors share one limit on how much they can send. The compose files set it. Leave it out on Vercel |
+| `FRONDBACK_LISTEN` | The network address to listen on, such as `127.0.0.1`. All of them if left out |
 | `FRONDBACK_SOURCE_URL` | Where your changed source code is, if you changed Frondback and let others use it |
 | `FRONDBACK_HOSTED` | Set to `1` to let many products share one install. See [the end of SETUP.md](../SETUP.md#hosting-it-for-others) |
 

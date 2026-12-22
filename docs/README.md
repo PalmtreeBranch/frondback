@@ -29,7 +29,7 @@ After that it deploys Frondback, adds one feedback button to your product on a b
 
 ## Check that it works
 
-Open `/health` on the new address. `database` and `email` should both say `true`.
+Open `/health` on the new address. `database` and `email` should both say `true`. Then sign in at `/inbox`, to see that email really arrives.
 
 ```json
 { "ok": true, "database": true, "email": true, "widget": true, "identity": true, "agent": true }

@@ -1,0 +1,11 @@
+# Frondback with a Postgres you already have, on a Linux server. Fill in .env first.
+# It shares the server's network, so "localhost" in .env is the server itself.
+services:
+  frondback:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    env_file: .env
+    environment:
+      FRONDBACK_LISTEN: 127.0.0.1
+      FRONDBACK_TRUST_PROXY: "1"

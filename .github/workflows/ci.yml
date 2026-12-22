@@ -20,3 +20,23 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run site
+
+  # Both ways to run it with Docker, as SETUP.md describes them.
+  docker:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env: { POSTGRES_PASSWORD: postgres }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U postgres" --health-interval 2s --health-retries 20
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          cp .env.example .env
+          for key in SECRET IDENTITY_KEY AGENT_KEY; do sed -i "s/^FRONDBACK_$key=.*/FRONDBACK_$key=$(openssl rand -hex 32)/" .env; done
+          sed -i "s#^DATABASE_URL=.*#DATABASE_URL=postgres://frondback:trial@localhost:5432/postgres#" .env
+          echo POSTGRES_PASSWORD=trial >> .env
+          psql postgres://postgres:postgres@localhost:5432/postgres -c "create role frondback login password 'trial'" -c "grant frondback to current_user" -c "create schema frondback authorization frondback"
+      - run: docker compose -f compose.own-db.yaml up -d --build --wait && curl -fsS localhost:3000/health | tee /dev/stderr | grep '"database":true' && docker compose -f compose.own-db.yaml down
+      - run: docker compose up -d --build --wait && curl -fsS localhost:3000/health | tee /dev/stderr | grep '"database":true'

@@ -47,10 +47,12 @@ export function verifyIdentity(key: string, token: string): Identity | null {
     const claims = JSON.parse(Buffer.from(body, "base64url").toString());
     const now = Date.now() / 1000;
     if (header.alg !== "HS256") return null;
-    if (typeof claims.sub !== "string" || !claims.sub || claims.sub.length > 200) return null;
+    // Many products number their users, and 41 and "41" are the same person.
+    const id = Number.isSafeInteger(claims.sub) ? String(claims.sub) : claims.sub;
+    if (typeof id !== "string" || !id || id.length > 200) return null;
     if (typeof claims.exp !== "number" || claims.exp <= now || claims.exp > now + MAX_LIFETIME) return null;
     return {
-      id: claims.sub,
+      id,
       email: typeof claims.email === "string" ? normalizeEmail(claims.email) : null,
       name: typeof claims.name === "string" ? claims.name.trim().slice(0, 80) || null : null,
     };

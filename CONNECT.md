@@ -22,7 +22,7 @@ Find out, without asking:
 
 Then pick one place and tell the user where and why:
 
-- **The product already has a feedback link or tool.** Replace that, in the same spot and with the same words. Add nothing else.
+- **The product already has a feedback link or tool.** Replace that, in the same spot and with the same words and the look of the link it replaces. Add nothing else. If a shared footer or menu puts that link on private pages too, leave it as it is there.
 - **It has none.** Add one quiet row or button on the settings, profile or help page.
 
 Stop there. Feedback should be easy to find for someone looking for it, and out of the way for everyone else. Name other places that could fit, such as the error page, and add them only if the user says yes. The same goes for a floating button and for questions that appear on their own.
@@ -100,6 +100,7 @@ This works once the script has loaded. Load it with the page, not lazily at the 
 function openFeedback(options, say) {
   if (window.Frondback) return window.Frondback.open(options);
   say("Opening the form…");
+  document.addEventListener("frondback:opened", () => say(""), { once: true });
   window.frondbackQueue = [["open", options]];
   setTimeout(() => {
     if (window.Frondback) return;
@@ -108,6 +109,8 @@ function openFeedback(options, say) {
   }, 6000);
 }
 ```
+
+This code has to run before `widget.js`. If both are deferred scripts, put it first.
 
 **After a moment,** if the user wants it. A small question in the corner that never blocks the page:
 
@@ -157,7 +160,7 @@ import { createHmac } from "node:crypto";
 export function frondbackToken(user) {
   const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const body = `${part({ alg: "HS256", typ: "JWT" })}.${part({
-    sub: user.id,
+    sub: String(user.id),
     email: user.email,
     exp: Math.floor(Date.now() / 1000) + 600,
   })}`;
@@ -165,7 +168,7 @@ export function frondbackToken(user) {
 }
 ```
 
-Read the user from the session on the server, never from the request. Only include `email` if the product has verified it. Send `Cache-Control: no-store`. Point `data-identity-url` at the route.
+Read the user from the session on the server, never from the request. Only include `email` if you can see that the product verifies it, or the user says so. Send `Cache-Control: no-store`. Point `data-identity-url` at the route.
 
 ## 6. Policies
 
@@ -187,4 +190,4 @@ Do these in a browser and report what you saw:
 4. If you added signed-in users, the form doesn't ask them for an email.
 5. The private pages load no script from https://feedback.example.com.
 
-The site may only send from the addresses in the settings, or from `localhost`. Delete the test items. Then tell the user what you changed, the inbox address, and anything you could not check.
+The site may only send from the addresses in the settings, or from `localhost`. Delete the test items. Then tell the user what you changed, the inbox address, and anything you could not check. If nothing in the product leads to the public board, say so and give its address.

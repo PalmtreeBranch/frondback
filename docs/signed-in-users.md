@@ -20,7 +20,7 @@ import { createHmac } from "node:crypto";
 export function frondbackToken(user) {
   const part = (value) => Buffer.from(JSON.stringify(value)).toString("base64url");
   const body = `${part({ alg: "HS256", typ: "JWT" })}.${part({
-    sub: user.id,
+    sub: String(user.id),
     email: user.email,
     exp: Math.floor(Date.now() / 1000) + 600,
   })}`;

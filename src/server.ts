@@ -6,6 +6,7 @@ const port = Number(process.env.PORT) || 3000;
 
 const server = serve({
   port,
+  hostname: process.env.FRONDBACK_LISTEN || undefined,
   fetch: (request, env) => {
     const { incoming } = env as HttpBindings;
     // The last hop is the one your own proxy added. Earlier ones can be made up.
