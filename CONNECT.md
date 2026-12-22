@@ -85,6 +85,8 @@ Leave out `kind` to let people choose between a bug and an idea. `title-text` re
 <button data-frondback-open="bug" data-frondback-source="Invoice page">Report a problem</button>
 ```
 
+Use a button, not a link. Page-loading bars and routers react to links.
+
 **After a moment.** A small question in the corner that never blocks the page:
 
 ```js
