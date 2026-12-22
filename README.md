@@ -4,6 +4,8 @@ Feedback your coding agent can fix. Open source, set up with one prompt, on your
 
 People report bugs from inside your product. Your agent gets the page, the console errors and a screenshot, finds the cause and opens a pull request. Ideas go on a public board where others vote.
 
+[Try it on a broken shopping cart](https://frondback.vercel.app) or [read the docs](https://frondback.vercel.app/docs/).
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/report-dark.webp">
   <img src="docs/images/report-light.webp" alt="A shop's cart where the total says $NaN, next to the report the coding agent reads: the page, the exact error and a screenshot">
