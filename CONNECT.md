@@ -94,6 +94,21 @@ Leave out `kind` to let people choose between a bug and an idea. `title-text` re
 
 Use a button, not a link. Page-loading bars and routers react to links.
 
+This works once the script has loaded. Load it with the page, not lazily at the end, or an early click does nothing. In a product with its own components, handle the click yourself, so it always gets an answer, also when an ad blocker stops the script:
+
+```js
+function openFeedback(options, say) {
+  if (window.Frondback) return window.Frondback.open(options);
+  say("Opening the form…");
+  window.frondbackQueue = [["open", options]];
+  setTimeout(() => {
+    if (window.Frondback) return;
+    window.frondbackQueue = [];
+    say("The form couldn't load. An ad blocker may be stopping it.");
+  }, 6000);
+}
+```
+
 **After a moment,** if the user wants it. A small question in the corner that never blocks the page:
 
 ```js
