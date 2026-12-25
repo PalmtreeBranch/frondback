@@ -26,6 +26,18 @@ document.addEventListener("submit", async (event) => {
     const data = new FormData(redirectForm);
     if (submitter?.name) data.set(submitter.name, submitter.value);
     if (submitter) submitter.disabled = true;
+    const showError = (text) => {
+      let notice = redirectForm.parentElement?.querySelector("[data-redirect-error]");
+      if (!notice) {
+        notice = document.createElement("p");
+        notice.className = "notice";
+        notice.dataset.tone = "error";
+        notice.dataset.redirectError = "1";
+        notice.setAttribute("role", "alert");
+        redirectForm.before(notice);
+      }
+      notice.textContent = text;
+    };
     try {
       const response = await fetch(redirectForm.action, {
         method: "POST",
@@ -34,7 +46,10 @@ document.addEventListener("submit", async (event) => {
       });
       const body = await response.json().catch(() => null);
       if (body?.url) return void location.assign(body.url);
-    } catch {}
+      showError(body?.error || "Something went wrong. Reload the page and try again.");
+    } catch {
+      showError("Couldn't reach the server. Check your connection and try again.");
+    }
     if (submitter) submitter.disabled = false;
     return;
   }

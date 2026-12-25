@@ -7,15 +7,18 @@ import { createHosted, type HostedOptions } from "./hosted.tsx";
 import type { Entitlements, Project } from "./projects.ts";
 import { SupabaseScreenshotStore, type SupabaseStorageOptions } from "./screenshot-store.ts";
 import { PostgresScreenshotStore, Store, type ScreenshotStore } from "./store.ts";
+import { isPrivateIp, setWebhookLookup } from "./webhooks.ts";
 
 export {
   isPoolerUrl,
+  isPrivateIp,
   parseDatabaseConfig,
   PostgresScreenshotStore,
   readBillingConfig,
   readConfig,
   readOperatorConfig,
   readStorageConfig,
+  setWebhookLookup,
   signStripeWebhook,
   signWebhook,
   Store,

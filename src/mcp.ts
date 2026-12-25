@@ -345,7 +345,8 @@ async function callTool(
       const status = args.status !== undefined ? String(args.status) : undefined;
       if (kind && !KINDS.includes(kind as Kind)) return toolError(`kind must be one of ${KINDS.join(", ")}.`);
       if (status && !STATUSES.includes(status as Status)) return toolError(`status must be one of ${STATUSES.join(", ")}.`);
-      const page = Math.max(1, Math.min(10_000, Number(args.page) || 1));
+      const rawPage = Number(args.page);
+      const page = Number.isFinite(rawPage) ? Math.max(1, Math.min(10_000, Math.trunc(rawPage))) : 1;
       const items = await store.items({
         kind: kind as Kind | undefined,
         statuses: status ? [status as Status] : ["open", "planned", "in_progress"],

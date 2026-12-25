@@ -653,9 +653,16 @@ export function mountOAuthPublic(
   };
 
   handleOAuthPost("/api/oauth/register", { action: "oauth-register", max: 20, minutes: 60 }, async (c) => {
-    const body = await c.req.json().catch(() => {
+    const text = await c.req.text();
+    if (text.length > 20_000) {
+      throw new Refusal("invalid_request", "Request body is too large.");
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
       throw new Refusal("invalid_client_metadata", "Send a JSON object.");
-    });
+    }
     return c.json(await registerOAuthClient(store, body), 201);
   });
 

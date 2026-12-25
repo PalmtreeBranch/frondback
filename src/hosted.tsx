@@ -141,9 +141,17 @@ function createHome(server: Server, sql: Sql, projects: Projects) {
 
   if (server.billing) {
     const billing = server.billing;
+    const MAX_STRIPE_WEBHOOK_BYTES = 256_000;
     app.post("/api/stripe/webhook", async (c) => {
       c.header("Cache-Control", "no-store");
+      const declaredLength = Number(c.req.header("content-length") ?? 0);
+      if (declaredLength > MAX_STRIPE_WEBHOOK_BYTES) {
+        return c.json({ error: "Webhook payload is too large." }, 413);
+      }
       const rawBody = await c.req.text();
+      if (Buffer.byteLength(rawBody) > MAX_STRIPE_WEBHOOK_BYTES) {
+        return c.json({ error: "Webhook payload is too large." }, 413);
+      }
       let event;
       try {
         event = verifyStripeSignature(rawBody, c.req.header("stripe-signature"), billing.webhookSecret);

@@ -33,7 +33,7 @@ export function isPoolerUrl(rawUrl: string): boolean {
 export function parseDatabaseConfig(rawUrl: string, env: Record<string, string | undefined> = process.env) {
   const poolerEnv = env.DATABASE_POOLER?.trim().toLowerCase();
   const pooler = poolerEnv ? /^(1|true|yes|on)$/.test(poolerEnv) : isPoolerUrl(rawUrl);
-  const prepare = poolerEnv === "0" || poolerEnv === "false" ? true : !pooler && false;
+  const prepare = poolerEnv === "0" || poolerEnv === "false";
   let cleanUrl = rawUrl;
   try {
     const parsed = new URL(rawUrl);

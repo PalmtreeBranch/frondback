@@ -262,8 +262,24 @@ test("Stripe HMAC webhook verification, Checkout/Portal redirects, and plan upgr
     assert.equal(stripeCalls[0].params.get("automatic_tax[enabled]"), "true");
     assert.equal(stripeCalls[0].params.get("client_reference_id"), projectRow.id);
 
-    // Portal before customer exists returns 400 with clean message
+    // Portal before customer exists returns 400 (and JSON { error } when Accept: application/json)
     assert.equal((await call(`${tenantBase}/settings/billing/portal`, { fields: {}, cookie: ownerCookie })).status, 400);
+    const jsonPortalErr = await call(`${tenantBase}/settings/billing/portal`, {
+      fields: {},
+      cookie: ownerCookie,
+      headers: { accept: "application/json" },
+    });
+    assert.equal(jsonPortalErr.status, 400);
+    assert.match((await jsonPortalErr.json()).error, /No billing account/);
+
+    // Oversized Stripe webhook payload (> 256 KB) is rejected with 413 before HMAC verification
+    const hugeBody = "x".repeat(260_000);
+    const hugeRes = await call(`${HOME}/api/stripe/webhook`, {
+      method: "POST",
+      rawBody: hugeBody,
+      headers: { "stripe-signature": "t=1,v1=00" },
+    });
+    assert.equal(hugeRes.status, 413);
 
     // Webhook HMAC unit & HTTP checks: invalid signature and replay timestamp are rejected
     const now = Math.floor(Date.now() / 1000);
@@ -274,6 +290,7 @@ test("Stripe HMAC webhook verification, Checkout/Portal redirects, and plan upgr
         object: {
           id: "cs_test_123",
           mode: "subscription",
+          payment_status: "paid",
           client_reference_id: projectRow.id,
           customer: "cus_nordic_1",
           subscription: "sub_nordic_1",
@@ -281,6 +298,34 @@ test("Stripe HMAC webhook verification, Checkout/Portal redirects, and plan upgr
         },
       },
     });
+
+    // Async unpaid checkout.session.completed does NOT prematurely upgrade plan
+    const unpaidPayload = JSON.stringify({
+      id: "evt_checkout_unpaid",
+      type: "checkout.session.completed",
+      data: {
+        object: {
+          id: "cs_test_unpaid",
+          mode: "subscription",
+          payment_status: "unpaid",
+          client_reference_id: projectRow.id,
+          customer: "cus_nordic_1",
+          subscription: "sub_nordic_1",
+          metadata: { project_id: projectRow.id, plan: "pro" },
+        },
+      },
+    });
+    assert.equal(
+      (
+        await call(`${HOME}/api/stripe/webhook`, {
+          method: "POST",
+          rawBody: unpaidPayload,
+          headers: { "stripe-signature": signStripeWebhook(WHSEC, now, unpaidPayload) },
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await t.sql`select plan from frondback.projects where id = ${projectRow.id}`)[0].plan, "free");
 
     // 1. Invalid signature -> 400
     const badSig = await call(`${HOME}/api/stripe/webhook`, {
@@ -359,7 +404,31 @@ test("Stripe HMAC webhook verification, Checkout/Portal redirects, and plan upgr
     );
     assert.equal((await t.sql`select plan from frondback.projects where id = ${projectRow.id}`)[0].plan, "team");
 
-    // 5. Subscription cancellation via customer.subscription.deleted downgrades back to Free
+    // Stale customer.subscription.deleted for an OLD subscription ID does NOT downgrade active Team subscription
+    const staleCancelPayload = JSON.stringify({
+      id: "evt_sub_stale_del",
+      type: "customer.subscription.deleted",
+      data: {
+        object: {
+          id: "sub_old_previous",
+          customer: "cus_nordic_1",
+          status: "canceled",
+        },
+      },
+    });
+    assert.equal(
+      (
+        await call(`${HOME}/api/stripe/webhook`, {
+          method: "POST",
+          rawBody: staleCancelPayload,
+          headers: { "stripe-signature": signStripeWebhook(WHSEC, now, staleCancelPayload) },
+        })
+      ).status,
+      200,
+    );
+    assert.equal((await t.sql`select plan from frondback.projects where id = ${projectRow.id}`)[0].plan, "team");
+
+    // 5. Subscription cancellation for the active subscription ID downgrades back to Free
     const cancelPayload = JSON.stringify({
       id: "evt_sub_del",
       type: "customer.subscription.deleted",

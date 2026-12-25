@@ -25,7 +25,7 @@ import { BoardPage, IdeaPage, LinkPage, MessagePage, NewIdeaPage, SignInPage, ty
 import { InboxPage, ItemPage, type InboxView } from "./views/inbox.tsx";
 import { OAuthConsentPage, SettingsPage, type BillingView, type ProjectForm } from "./views/settings.tsx";
 import { kindLabel, type Page, type Viewer } from "./views/shared.tsx";
-import { cleanWebhookInput, dispatchWebhook, signWebhook, webhookSecret, type WebhookEvent } from "./webhooks.ts";
+import { dispatchWebhook, signWebhook, validateWebhookInput, webhookSecret, type WebhookEvent } from "./webhooks.ts";
 
 export { signWebhook, webhookSecret };
 
@@ -544,10 +544,15 @@ export function createApp(config: Config, store: Store, account?: Account) {
     return render(c, <OAuthConsentPage page={pageOf(c)} ask={result.ask} {...receiver(result.ask.redirectUri)} csrf={csrf} />);
   });
 
+  const wantsJson = (c: Ctx) => Boolean(c.req.header("accept")?.includes("application/json"));
+
   app.post("/oauth/authorize", async (c) => {
     const viewer = viewerOf(c);
-    if (!viewer) return c.redirect("/sign-in", 303);
-    if (!viewer.owner) return message(c, 403, "This inbox isn't yours", `${viewer.email} is not one of the owners.`);
+    if (!viewer) return wantsJson(c) ? c.json({ url: "/sign-in" }) : c.redirect("/sign-in", 303);
+    if (!viewer.owner) {
+      const text = `${viewer.email} is not one of the owners.`;
+      return wantsJson(c) ? c.json({ error: text }, 403) : message(c, 403, "This inbox isn't yours", text);
+    }
     const params = new URLSearchParams(await c.req.text());
     const token = unseal<ConsentCsrf>(config.secret, params.get("csrf") ?? undefined);
     const result = await readAuthorizeAsk(store, params, origin);
@@ -561,6 +566,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       token.codeChallenge !== result.ask.codeChallenge ||
       token.state !== (result.ask.state ?? "")
     ) {
+      if (wantsJson(c)) return c.json({ error: "That approval expired. Start connecting again from your app." }, 400);
       return message(c, 400, "That approval expired", "Start connecting again from your app.", {
         href: "/settings",
         label: "Open settings",
@@ -570,7 +576,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       params.get("decision") === "deny"
         ? result.back
         : await issueAuthorizationCode(store, result.ask, origin, viewer.email);
-    if (c.req.header("accept")?.includes("application/json")) return c.json({ url: target });
+    if (wantsJson(c)) return c.json({ url: target });
     return c.redirect(target, 303);
   });
 
@@ -578,8 +584,14 @@ export function createApp(config: Config, store: Store, account?: Account) {
 
   const ownersOnly: MiddlewareHandler<Env> = async (c, next) => {
     const viewer = viewerOf(c);
-    if (!viewer) return c.redirect(`/sign-in?next=${encodeURIComponent(c.req.method === "GET" ? c.req.path : "/inbox")}`, 303);
-    if (!viewer.owner) return message(c, 403, "This inbox isn't yours", `${viewer.email} is not one of the owners.`, { href: "/", label: "See all ideas" });
+    if (!viewer) {
+      const nextUrl = `/sign-in?next=${encodeURIComponent(c.req.method === "GET" ? c.req.path : "/inbox")}`;
+      return wantsJson(c) ? c.json({ url: nextUrl }) : c.redirect(nextUrl, 303);
+    }
+    if (!viewer.owner) {
+      const text = `${viewer.email} is not one of the owners.`;
+      return wantsJson(c) ? c.json({ error: text }, 403) : message(c, 403, "This inbox isn't yours", text, { href: "/", label: "See all ideas" });
+    }
     await next();
   };
 
@@ -621,23 +633,29 @@ export function createApp(config: Config, store: Store, account?: Account) {
       const requested = get("plan") === "team" && billing.hasTeam ? "team" : "pro";
       try {
         const url = await billing.checkout(requested, viewerOf(c)!.email, origin);
-        if (c.req.header("accept")?.includes("application/json")) return c.json({ url });
+        if (wantsJson(c)) return c.json({ url });
         return c.redirect(url, 303);
       } catch (error) {
-        if (error instanceof InvalidInput) return settings(c, { error: error.message }, 400);
+        if (error instanceof InvalidInput) {
+          return wantsJson(c) ? c.json({ error: error.message }, 400) : settings(c, { error: error.message }, 400);
+        }
         console.error("Stripe checkout failed:", error);
-        return settings(c, { error: "We couldn't start checkout right now. Try again in a moment." }, 503);
+        const text = "We couldn't start checkout right now. Try again in a moment.";
+        return wantsJson(c) ? c.json({ error: text }, 503) : settings(c, { error: text }, 503);
       }
     });
     app.post("/settings/billing/portal", async (c) => {
       try {
         const url = await billing.portal(origin);
-        if (c.req.header("accept")?.includes("application/json")) return c.json({ url });
+        if (wantsJson(c)) return c.json({ url });
         return c.redirect(url, 303);
       } catch (error) {
-        if (error instanceof InvalidInput) return settings(c, { error: error.message }, 400);
+        if (error instanceof InvalidInput) {
+          return wantsJson(c) ? c.json({ error: error.message }, 400) : settings(c, { error: error.message }, 400);
+        }
         console.error("Stripe billing portal failed:", error);
-        return settings(c, { error: "We couldn't open the billing portal right now. Try again in a moment." }, 503);
+        const text = "We couldn't open the billing portal right now. Try again in a moment.";
+        return wantsJson(c) ? c.json({ error: text }, 503) : settings(c, { error: text }, 503);
       }
     });
   }
@@ -649,7 +667,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       const get = await form(c);
       const raw = get("webhook_url");
       try {
-        const cleaned = cleanWebhookInput(raw);
+        const cleaned = await validateWebhookInput(raw);
         if (account?.setWebhook) await account.setWebhook(cleaned);
         else await store.setWebhookUrl(cleaned);
       } catch (error) {

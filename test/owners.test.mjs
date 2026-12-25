@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { signWebhook, webhookSecret } from "../dist/create.mjs";
-import { identity, OWNER, PNG, start, randomIp } from "./helpers.mjs";
+import { isPrivateIp, setWebhookLookup, signWebhook, webhookSecret } from "../dist/create.mjs";
+import { defaultWebhookLookup, identity, OWNER, PNG, start, randomIp } from "./helpers.mjs";
 
 let t, owner, member;
 before(async () => {
@@ -118,10 +118,79 @@ test("another visitor spamming owner sign-in cannot lock the owner out, and extr
   assert.equal((await t.get("/inbox", `${owner}.trailing`)).status, 303);
 });
 
-test("outbound webhooks reject private hosts and sign item.created, item.proposal_created and item.status_changed", async () => {
-  for (const bad of ["http://hooks.shop.test/plain", "https://localhost/hook", "https://127.0.0.1/hook", "https://169.254.169.254/meta"]) {
+test("outbound webhooks reject private hosts/DNS rebinding and sign item.created, item.proposal_created and item.status_changed", async () => {
+  for (const priv of [
+    "0.0.0.0",
+    "10.0.0.5",
+    "100.64.0.1",
+    "100.127.255.254",
+    "127.0.0.1",
+    "169.254.169.254",
+    "172.16.0.1",
+    "172.31.255.1",
+    "192.168.1.1",
+    "::",
+    "::1",
+    "fc00::1",
+    "fd12:3456::1",
+    "fe80::1",
+    "::ffff:127.0.0.1",
+    "::ffff:169.254.169.254",
+    "64:ff9b::127.0.0.1",
+  ]) {
+    assert.equal(isPrivateIp(priv), true, `expected ${priv} to be private`);
+  }
+  for (const pub of ["93.184.216.34", "1.1.1.1", "100.63.255.254", "172.32.0.1", "2606:4700:4700::1111"]) {
+    assert.equal(isPrivateIp(pub), false, `expected ${pub} to be public`);
+  }
+
+  for (const bad of [
+    "http://hooks.shop.test/plain",
+    "https://localhost/hook",
+    "https://sub.localhost/hook",
+    "https://printer.local/hook",
+    "https://db.internal/hook",
+    "https://127.0.0.1/hook",
+    "https://0x7f000001/hook",
+    "https://100.64.0.1/hook",
+    "https://169.254.169.254/meta",
+    "https://[::1]/hook",
+    "https://[::ffff:127.0.0.1]/hook",
+  ]) {
     assert.equal((await t.post("/settings/webhook", { webhook_url: bad }, { cookie: owner })).status, 400, bad);
   }
+
+  // DNS resolving to private/metadata/CGNAT/mapped-IPv6 addresses is rejected on save
+  try {
+    for (const [resolvedIp, family] of [
+      ["127.0.0.1", 4],
+      ["169.254.169.254", 4],
+      ["100.64.10.20", 4],
+      ["::ffff:127.0.0.1", 6],
+      ["fe80::1", 6],
+    ]) {
+      setWebhookLookup(async () => [{ address: resolvedIp, family }]);
+      const res = await t.post("/settings/webhook", { webhook_url: "https://hooks.nip-io.test/hook" }, { cookie: owner });
+      assert.equal(res.status, 400, `DNS resolving to ${resolvedIp} must be rejected`);
+    }
+
+    // TOCTOU DNS rebinding: host resolves to public IP at save time, then rebinds to 169.254.169.254 at dispatch time
+    let rebindNow = false;
+    setWebhookLookup(async () =>
+      rebindNow ? [{ address: "169.254.169.254", family: 4 }] : [{ address: "93.184.216.34", family: 4 }],
+    );
+    assert.equal(
+      (await t.post("/settings/webhook", { webhook_url: "https://hooks.rebind.test/events" }, { cookie: owner })).status,
+      303,
+    );
+    rebindNow = true;
+    const hooksBeforeRebind = t.webhooks.length;
+    await bug("Should not reach rebound metadata IP");
+    assert.equal(t.webhooks.length, hooksBeforeRebind, "rebound private IP blocked at dispatch time");
+  } finally {
+    setWebhookLookup(defaultWebhookLookup);
+  }
+
   const saved = await t.post("/settings/webhook", { webhook_url: "https://hooks.shop.test/events" }, { cookie: owner });
   assert.equal(saved.status, 303);
 

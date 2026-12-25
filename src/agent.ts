@@ -113,7 +113,8 @@ export function agentApi(
     const status = c.req.query("status");
     if (kind && !KINDS.includes(kind as Kind)) return c.json({ error: `kind must be one of ${KINDS.join(", ")}` }, 400);
     if (status && !STATUSES.includes(status as Status)) return c.json({ error: `status must be one of ${STATUSES.join(", ")}` }, 400);
-    const page = Math.max(1, Number(c.req.query("page")) || 1);
+    const rawPage = Number(c.req.query("page"));
+    const page = Number.isFinite(rawPage) ? Math.max(1, Math.trunc(rawPage)) : 1;
     const items = await store.items({
       kind: kind as Kind | undefined,
       statuses: status ? [status as Status] : ["open", "planned", "in_progress"],

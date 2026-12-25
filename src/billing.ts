@@ -239,8 +239,10 @@ export async function handleStripeWebhookEvent(
   const obj = event.data.object;
 
   switch (event.type) {
-    case "checkout.session.completed": {
+    case "checkout.session.completed":
+    case "checkout.session.async_payment_succeeded": {
       if (obj.mode && obj.mode !== "subscription") return false;
+      if (obj.payment_status === "unpaid") return false;
       const customerId = idOf(obj.customer);
       const subscriptionId = idOf(obj.subscription);
       const project = await resolveWebhookProject(projects, obj, { subscriptionId, customerId });
@@ -265,6 +267,9 @@ export async function handleStripeWebhookEvent(
       const status = typeof obj.status === "string" ? obj.status : "active";
       const active = status === "active" || status === "trialing" || status === "past_due";
       const inactive = status === "canceled" || status === "unpaid" || status === "incomplete_expired";
+      if (inactive && project.stripe_subscription_id && subscriptionId && project.stripe_subscription_id !== subscriptionId) {
+        return false;
+      }
       const nextPlan = active ? planFromSubscription(billing, obj) : inactive ? "free" : undefined;
       await projects.updateBilling(project.id, {
         ...(nextPlan ? { plan: nextPlan } : {}),
@@ -280,6 +285,9 @@ export async function handleStripeWebhookEvent(
       const customerId = idOf(obj.customer);
       const project = await resolveWebhookProject(projects, obj, { subscriptionId, customerId });
       if (!project) return false;
+      if (project.stripe_subscription_id && subscriptionId && project.stripe_subscription_id !== subscriptionId) {
+        return false;
+      }
       await projects.updateBilling(project.id, {
         plan: "free",
         billingStatus: "canceled",

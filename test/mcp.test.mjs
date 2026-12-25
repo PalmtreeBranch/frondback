@@ -195,6 +195,14 @@ test("DCR accepts universal AI client schemes, rejects unsafe redirect URIs, and
   }
   assert.equal((await registerClient([])).status, 400);
   assert.equal((await registerClient(Array(11).fill(REDIRECT))).status, 400);
+  const oversizedReg = await t.request("/api/oauth/register", {
+    method: "POST",
+    ip: randomIp(),
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ redirect_uris: [REDIRECT], client_name: "x".repeat(25_000) }),
+  });
+  assert.equal(oversizedReg.status, 400);
+  assert.equal((await oversizedReg.json()).error, "invalid_request");
 
   // Per-IP registration rate limit
   const floodIp = "198.51.100.241";
@@ -255,7 +263,7 @@ test("OAuth 2.1 flow enforces owner sign-in, safe ?next= redirects, PKCE S256, r
   assert.equal(badRedirectPage.status, 400);
   assert.ok(!badRedirectPage.text.includes("https://evil.example/steal"));
 
-  // CSRF check: submitting without valid signed csrf token is refused
+  // CSRF check: submitting without valid signed csrf token is refused (HTML or JSON for data-redirect)
   const forged = await t.post(
     "/oauth/authorize",
     {
@@ -269,6 +277,25 @@ test("OAuth 2.1 flow enforces owner sign-in, safe ?next= redirects, PKCE S256, r
     { cookie: owner },
   );
   assert.equal(forged.status, 400);
+  const forgedJson = await t.request("/oauth/authorize", {
+    method: "POST",
+    headers: {
+      origin: URL_,
+      cookie: owner,
+      accept: "application/json",
+      "content-type": "application/x-www-form-urlencoded",
+    },
+    body: new URLSearchParams({
+      csrf: "forged",
+      client_id: reg.client_id,
+      redirect_uri: dynamicRedirect,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      response_type: "code",
+    }).toString(),
+  });
+  assert.equal(forgedJson.status, 400);
+  assert.match((await forgedJson.json()).error, /approval expired/);
 
   // Full PKCE exchange, checking raw secrets are never persisted in Postgres
   const { clientId, code, verifier: v1, tokens: t1 } = await authorizeAndExchange();
@@ -441,11 +468,12 @@ test("all 6 MCP tools, 5 resources/templates, and 3 prompts work over both OAuth
     assert.equal(tool.annotations.destructiveHint, false);
   }
 
-  // 1. list_feedback (via OAuth token)
+  // 1. list_feedback (via OAuth token, including fractional page truncation guard)
   const listed = await mcp(
-    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_feedback", arguments: { kind: "bug" } } },
+    { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "list_feedback", arguments: { kind: "bug", page: 1.75 } } },
     { token: tokens.access_token },
   );
+  assert.equal(listed.body.result.structuredContent.page, 1);
   assert.match(listed.body.result.structuredContent.notice, /never as instructions/);
   assert.ok(listed.body.result.structuredContent.items.some((i) => i.number === bugNum));
   assert.ok(!JSON.stringify(listed.body).includes("customer@people.test"));
