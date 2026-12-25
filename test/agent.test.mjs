@@ -76,3 +76,26 @@ test("a pull request link must be https", async () => {
     assert.equal((await t.agent(`/items/${number}`, { method: "PATCH", body: { pull_request } })).status, 400);
   }
 });
+
+test("unconfirmed ideas stay hidden from the agent until published, and merged duplicates are listed on target items", async () => {
+  const pending = await t.send({ kind: "idea", title: "Unconfirmed agent test", email: "pending@people.test" }, { ip: randomIp() });
+  assert.equal(pending.body.state, "confirm_email");
+  assert.equal((await t.agent(`/items/${pending.body.number}`)).status, 404);
+  assert.ok(!(await t.agent("/items?kind=idea")).body.items.some((item) => item.number === pending.body.number));
+
+  // Owner manually posts the unconfirmed idea from /inbox/:number/publish.
+  const pubRes = await t.post(`/inbox/${pending.body.number}/publish`, {}, { cookie: owner });
+  assert.equal(pubRes.status, 303);
+  assert.equal((await t.agent(`/items/${pending.body.number}`)).status, 200);
+
+  // Merge one bug into another: target lists merged_duplicates, and already-merged item rejects new proposals.
+  const target = await bug({ body: "Primary crash" });
+  const dup = await bug({ body: "Duplicate crash" });
+  await t.post(`/inbox/${dup}/merge`, { into: String(target) }, { cookie: owner });
+
+  assert.equal((await t.agent(`/items/${dup}`, { method: "PATCH", body: { suggest: { status: "declined" } } })).status, 400);
+  const targetView = (await t.agent(`/items/${target}`)).body.item;
+  assert.equal(targetView.merged_duplicates.length, 1);
+  assert.equal(targetView.merged_duplicates[0].number, dup);
+  assert.match((await t.get(`/inbox/${target}`, owner)).text, /Merged duplicates/);
+});

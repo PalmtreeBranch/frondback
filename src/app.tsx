@@ -5,11 +5,11 @@ import skill from "asset:SKILL.md";
 import widgetJs from "asset:widget.js";
 import screenshotJs from "asset:widget-screenshot.js";
 import { agentApi } from "./agent.ts";
-import { list, type Config } from "./config.ts";
+import { list, matchesSiteOrigin, type Config } from "./config.ts";
 import { normalizeEmail, pseudonym, seal, unseal, verifyIdentity } from "./crypto.ts";
 import { sendMail, type Mail } from "./email.ts";
 import { asset, assetVersion, basics, form, network, render, sameOriginPosts, SHORT, type Ctx, type Env, type Status as HttpStatus } from "./http.ts";
-import { cleanName, siteOrigins } from "./projects.ts";
+import { cleanCustomDomain, cleanName, DEFAULT_HOSTED_ENTITLEMENTS, siteOrigins, type Entitlements } from "./projects.ts";
 import { KINDS, STATUSES, type Item, type Kind, type Person, type Status, type Store } from "./store.ts";
 import { cleanLabels, InvalidInput, parseSubmission } from "./submission.ts";
 import { BoardPage, IdeaPage, LinkPage, MessagePage, NewIdeaPage, SignInPage, type IdeaForm } from "./views/board.tsx";
@@ -21,7 +21,10 @@ type Session = { personId: string; email: string; exp: number };
 
 /** What an owner can change on the hosted version. A self-hosted install is set up in its environment. */
 export type Account = {
-  save(input: { name: string; siteOrigins: string[]; ownerEmails: string[] }): Promise<void>;
+  entitlements?: Entitlements;
+  customDomain?: string | null;
+  mainHost?: string;
+  save(input: { name: string; siteOrigins: string[]; ownerEmails: string[]; customDomain?: string | null }): Promise<void>;
   newKeys(): Promise<void>;
   confirm(): Promise<void>;
   delete(): Promise<void>;
@@ -29,9 +32,6 @@ export type Account = {
 
 const SESSION_DAYS = 30;
 const PAGE_SIZE = 30;
-/** Keeps one hosted project from using up the shared mail service or database. */
-const HOSTED_MAIL_PER_DAY = 100;
-const HOSTED_ITEMS_PER_MONTH = 1000;
 
 const NOTICES: Record<string, string> = {
   posted: "Your idea is on the board.",
@@ -66,6 +66,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
   const origin = new URL(config.url).origin;
   const secure = config.url.startsWith("https://");
   const cookieName = secure ? "__Host-frondback" : "frondback";
+  const entitlements = account?.entitlements ?? DEFAULT_HOSTED_ENTITLEMENTS;
 
   // Request helpers
 
@@ -73,7 +74,12 @@ export function createApp(config: Config, store: Store, account?: Account) {
     const session = unseal<Session>(config.secret, getCookie(c, cookieName));
     return session && { personId: session.personId, email: session.email, owner: config.ownerEmails.includes(session.email) };
   };
-  const pageOf = (c: Ctx): Page => ({ config, viewer: viewerOf(c), assetVersion });
+  const pageOf = (c: Ctx): Page => ({
+    config,
+    viewer: viewerOf(c),
+    assetVersion,
+    hideBranding: Boolean(account?.entitlements?.hideBranding),
+  });
   const message = (c: Ctx, status: HttpStatus, title: string, body: string, action?: { href: string; label: string }) =>
     render(c, <MessagePage page={pageOf(c)} title={title} body={body} action={action} />, status);
   const notFound = (c: Ctx) =>
@@ -95,7 +101,8 @@ export function createApp(config: Config, store: Store, account?: Account) {
     store.allow(`${action}:${pseudonym(config.secret, network(c.env?.clientIp))}`, max, minutes);
 
   const mail = async (input: Mail, pool: "visitor" | "owner" = "visitor") => {
-    const allowed = !account || (await store.allow(pool === "owner" ? "mail:owner" : "mail", HOSTED_MAIL_PER_DAY, 24 * 60));
+    const cap = pool === "owner" ? entitlements.ownerMailPerDay : entitlements.visitorMailPerDay;
+    const allowed = !account || (await store.allow(pool === "owner" ? "mail:owner" : "mail", cap, 24 * 60));
     return allowed && sendMail(config, input);
   };
 
@@ -195,14 +202,14 @@ export function createApp(config: Config, store: Store, account?: Account) {
 
   // Submissions from the widget
 
-  const full = async () => Boolean(account) && !(await store.allow("items", HOSTED_ITEMS_PER_MONTH, 30 * 24 * 60));
+  const full = async () => Boolean(account) && !(await store.allow("items", entitlements.itemsPerMonth, 30 * 24 * 60));
 
   const corsHeaders = (c: Ctx): boolean => {
     const from = c.req.header("origin");
     c.header("Vary", "Origin");
     // Anyone can develop against it on their own machine. This header only guides browsers, it isn't a lock.
-    const local = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(from ?? "");
-    if (!from || (from !== origin && !local && !config.siteOrigins.includes(from))) return false;
+    const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(from ?? "");
+    if (!from || (from !== origin && !local && !matchesSiteOrigin(from, config.siteOrigins))) return false;
     c.header("Access-Control-Allow-Origin", from);
     c.header("Access-Control-Allow-Methods", "POST");
     c.header("Access-Control-Allow-Headers", "authorization, content-type");
@@ -270,8 +277,11 @@ export function createApp(config: Config, store: Store, account?: Account) {
     c.header("Cache-Control", "no-store");
     if (!(await allowIp(c, "connect", 20))) return c.text("# Too many tries. Wait an hour.\n", 429);
     const code = c.req.header("authorization")?.replace(/^Bearer /, "") ?? "";
-    if (!account || !(await store.useLink(code, ["connect"]))) return c.text("# This setup code has expired. Make a new one in the settings.\n", 401);
-    return c.text(`\nFRONDBACK_URL=${config.url}\nFRONDBACK_IDENTITY_KEY=${config.identityKey}\nFRONDBACK_AGENT_KEY=${config.agentKey}\n`);
+    if (!code || !(await store.useLink(code, ["connect"]))) return c.text("# This setup code has expired. Make a new one in the settings.\n", 401);
+    const lines = [`FRONDBACK_URL=${config.url}`];
+    if (config.identityKey) lines.push(`FRONDBACK_IDENTITY_KEY=${config.identityKey}`);
+    if (config.agentKey) lines.push(`FRONDBACK_AGENT_KEY=${config.agentKey}`);
+    return c.text(`\n${lines.join("\n")}\n`);
   });
 
   sameOriginPosts(app, origin, (c) => message(c, 403, "That didn't work", "The form was sent from another address. Open the page again and retry."));
@@ -438,15 +448,28 @@ export function createApp(config: Config, store: Store, account?: Account) {
   };
 
   const settings = (c: Ctx, extra: { code?: string; form?: ProjectForm; error?: string } = {}, status: HttpStatus = 200) =>
-    render(c, <SettingsPage page={pageOf(c)} hosted={Boolean(account)} notice={noticeOf(c)} {...extra} />, status);
+    render(
+      c,
+      <SettingsPage
+        page={pageOf(c)}
+        hosted={Boolean(account)}
+        customDomain={account?.customDomain}
+        allowCustomDomain={Boolean(account?.entitlements?.allowCustomDomain)}
+        notice={noticeOf(c)}
+        {...extra}
+      />,
+      status,
+    );
   app.use("/settings", ownersOnly);
   app.use("/settings/*", ownersOnly);
   app.get("/settings", (c) => settings(c));
-  if (account) {
+  if (config.identityKey || config.agentKey) {
     app.post("/settings/code", async (c) => settings(c, { code: await store.createLink({ purpose: "connect", email: viewerOf(c)!.email, minutes: 60 }) }));
+  }
+  if (account) {
     app.post("/settings/project", async (c) => {
       const get = await form(c);
-      const values: ProjectForm = { name: get("name"), sites: get("sites"), owners: get("owners") };
+      const values: ProjectForm = { name: get("name"), sites: get("sites"), owners: get("owners"), customDomain: get("custom_domain") };
       try {
         const name = cleanName(values.name);
         const sites = siteOrigins(list(values.sites));
@@ -457,7 +480,10 @@ export function createApp(config: Config, store: Store, account?: Account) {
         });
         if (!owners.includes(viewerOf(c)!.email)) throw new InvalidInput("Keep your own email in the list, or you lose access.");
         if (owners.length > 20) throw new InvalidInput("A project can have 20 owners.");
-        await account.save({ name, siteOrigins: sites, ownerEmails: [...new Set(owners)] });
+        const customDomain = entitlements.allowCustomDomain
+          ? cleanCustomDomain(values.customDomain, account.mainHost ?? new URL(config.url).host)
+          : undefined;
+        await account.save({ name, siteOrigins: sites, ownerEmails: [...new Set(owners)], customDomain });
       } catch (error) {
         if (error instanceof InvalidInput) return settings(c, { form: values, error: error.message }, 400);
         throw error;
@@ -510,8 +536,10 @@ export function createApp(config: Config, store: Store, account?: Account) {
     const number = positive(c.req.param("number"));
     return number ? store.item(number) : null;
   };
-  const showItem = async (c: Ctx, item: Item, extra: { notice?: string; error?: string } = {}, status: 200 | 400 = 200) =>
-    render(c, <ItemPage page={pageOf(c)} item={item} messages={await store.messages(item.id)} {...extra} />, status);
+  const showItem = async (c: Ctx, item: Item, extra: { notice?: string; error?: string } = {}, status: 200 | 400 = 200) => {
+    const [messages, duplicates] = await Promise.all([store.messages(item.id), store.mergedItems(item.id)]);
+    return render(c, <ItemPage page={pageOf(c)} item={item} messages={messages} duplicates={duplicates} {...extra} />, status);
+  };
   const back = (c: Ctx, item: Item, notice: keyof typeof NOTICES) => c.redirect(`/inbox/${item.number}?notice=${notice}`, 303);
 
   inbox.get("/:number", async (c) => {
@@ -553,6 +581,9 @@ export function createApp(config: Config, store: Store, account?: Account) {
         await store.addMessage(item.id, "note", "owner", body);
         return back(c, item, "note");
       }
+      case "publish":
+        if (item.kind === "idea" && !item.confirmed) await store.confirmItem(item.id);
+        return back(c, item, "posted");
       case "hidden": {
         const hidden = get("hidden") === "1";
         await store.setHidden(item.id, hidden);

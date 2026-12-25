@@ -1,6 +1,6 @@
 import { Layout, Notice, type Page } from "./shared.tsx";
 
-export type ProjectForm = { name: string; sites: string; owners: string };
+export type ProjectForm = { name: string; sites: string; owners: string; customDomain?: string };
 
 const Snippet = ({ code }: { code: string }) => (
   <div class="copy">
@@ -21,10 +21,33 @@ const PLACES = [
   ["float", "A floating button"],
 ] as const;
 
-export function SettingsPage({ page, hosted, code, form, notice, error }: { page: Page; hosted: boolean; code?: string; form?: ProjectForm; notice?: string; error?: string }) {
+export function SettingsPage({
+  page,
+  hosted,
+  code,
+  form,
+  customDomain,
+  allowCustomDomain,
+  notice,
+  error,
+}: {
+  page: Page;
+  hosted: boolean;
+  code?: string;
+  form?: ProjectForm;
+  customDomain?: string | null;
+  allowCustomDomain?: boolean;
+  notice?: string;
+  error?: string;
+}) {
   const { config } = page;
   const prompt = `Add Frondback to this product. Read ${config.url}/connect.md and follow it.${code ? ` The setup code is ${code}. It works once, for an hour.` : ""}`;
-  const values = form ?? { name: config.name, sites: config.siteOrigins.join("\n"), owners: config.ownerEmails.join("\n") };
+  const values = form ?? {
+    name: config.name,
+    sites: config.siteOrigins.join("\n"),
+    owners: config.ownerEmails.join("\n"),
+    customDomain: customDomain ?? "",
+  };
   return (
     <Layout
       page={page}
@@ -49,10 +72,17 @@ export function SettingsPage({ page, hosted, code, form, notice, error }: { page
               </form>
             </>
           ) : (
-            <>
+            <div class="stack">
               <p>Paste this into your coding agent, in your product's project.</p>
               <Snippet code={prompt} />
-            </>
+              {!hosted && !code && (config.identityKey || config.agentKey) ? (
+                <form method="post" action="/settings/code">
+                  <button class="button secondary" type="submit">
+                    Include a one-time setup code
+                  </button>
+                </form>
+              ) : null}
+            </div>
           )}
         </section>
 
@@ -106,46 +136,61 @@ export function SettingsPage({ page, hosted, code, form, notice, error }: { page
         </section>
 
         {hosted ? (
-          <>
-            <section aria-labelledby="project">
-              <h2 id="project">Project</h2>
-              <form class="form" method="post" action="/settings/project">
-                <label>
-                  Name
-                  <input name="name" required minlength={2} maxlength={40} value={values.name} />
-                </label>
+          <section aria-labelledby="project">
+            <h2 id="project">Project</h2>
+            <form class="form" method="post" action="/settings/project">
+              <label>
+                Name
+                <input name="name" required minlength={2} maxlength={40} value={values.name} />
+              </label>
+              <label>
+                <span>
+                  Addresses that may send feedback <small>One per line. Wildcards like *-team.vercel.app work too.</small>
+                </span>
+                <textarea name="sites" rows={3} required>
+                  {values.sites}
+                </textarea>
+              </label>
+              <label>
+                <span>
+                  Who may open the inbox <small>One email per line. They get new feedback by email once they have signed in here.</small>
+                </span>
+                <textarea name="owners" rows={3} required>
+                  {values.owners}
+                </textarea>
+              </label>
+              {allowCustomDomain ? (
                 <label>
                   <span>
-                    Addresses that may send feedback <small>One per line</small>
+                    Custom domain <small>Optional, such as feedback.example.com</small>
                   </span>
-                  <textarea name="sites" rows={3} required>
-                    {values.sites}
-                  </textarea>
+                  <input name="custom_domain" maxlength={253} value={values.customDomain ?? ""} placeholder="feedback.example.com" autocomplete="off" />
                 </label>
-                <label>
-                  <span>
-                    Who may open the inbox <small>One email per line. They get new feedback by email once they have signed in here.</small>
-                  </span>
-                  <textarea name="owners" rows={3} required>
-                    {values.owners}
-                  </textarea>
-                </label>
-                <button class="button secondary" type="submit">
-                  Save project
-                </button>
-              </form>
-            </section>
-            <section aria-labelledby="keys">
-              <h2 id="keys">Keys</h2>
-              <p>Both belong on your server, never in the browser. The identity key signs in your users. The agent key lets your agent read the inbox.</p>
-              <div class="actions">
-                <button class="button secondary" type="button" data-copy={config.identityKey ?? ""}>
+              ) : null}
+              <button class="button secondary" type="submit">
+                Save project
+              </button>
+            </form>
+          </section>
+        ) : null}
+
+        {config.identityKey || config.agentKey ? (
+          <section aria-labelledby="keys">
+            <h2 id="keys">Keys</h2>
+            <p>Both belong on your server, never in the browser. The identity key signs in your users. The agent key lets your agent read the inbox.</p>
+            <div class="actions">
+              {config.identityKey ? (
+                <button class="button secondary" type="button" data-copy={config.identityKey}>
                   Copy identity key
                 </button>
-                <button class="button secondary" type="button" data-copy={config.agentKey ?? ""}>
+              ) : null}
+              {config.agentKey ? (
+                <button class="button secondary" type="button" data-copy={config.agentKey}>
                   Copy agent key
                 </button>
-              </div>
+              ) : null}
+            </div>
+            {hosted ? (
               <form class="actions" method="post" action="/settings/keys">
                 <details>
                   <summary>Replace both keys</summary>
@@ -155,21 +200,24 @@ export function SettingsPage({ page, hosted, code, form, notice, error }: { page
                   </button>
                 </details>
               </form>
-            </section>
-            <section aria-labelledby="delete">
-              <h2 id="delete">Delete project</h2>
-              <p>This deletes the board, the inbox and everything people sent. It can't be undone.</p>
-              <form class="form" method="post" action="/settings/delete">
-                <label>
-                  Type {config.name} to confirm
-                  <input name="confirm" required autocomplete="off" />
-                </label>
-                <button class="button danger" type="submit">
-                  Delete project
-                </button>
-              </form>
-            </section>
-          </>
+            ) : null}
+          </section>
+        ) : null}
+
+        {hosted ? (
+          <section aria-labelledby="delete">
+            <h2 id="delete">Delete project</h2>
+            <p>This deletes the board, the inbox and everything people sent. It can't be undone.</p>
+            <form class="form" method="post" action="/settings/delete">
+              <label>
+                Type {config.name} to confirm
+                <input name="confirm" required autocomplete="off" />
+              </label>
+              <button class="button danger" type="submit">
+                Delete project
+              </button>
+            </form>
+          </section>
         ) : null}
       </div>
     </Layout>

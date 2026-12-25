@@ -66,6 +66,39 @@ export type Item = {
 
 export type Message = { id: string; kind: "reply" | "note"; author: "owner" | "agent"; body: string; created_at: Date };
 export type Screenshot = { mime: string; data: Buffer };
+export type MergedDuplicate = {
+  number: number;
+  kind: Kind;
+  title: string;
+  email: string | null;
+  name: string | null;
+  has_screenshot: boolean;
+  created_at: Date;
+};
+
+/** Pluggable binary storage for bug screenshots: Postgres bytea by default, or S3/R2/Supabase Storage in hosted cloud. */
+export interface ScreenshotStore {
+  put(projectId: string, itemId: string, screenshot: Screenshot, tx?: Sql): Promise<void>;
+  get(projectId: string, itemId: string): Promise<Screenshot | null>;
+  delete?(projectId: string, itemId: string): Promise<void>;
+}
+
+export class PostgresScreenshotStore implements ScreenshotStore {
+  constructor(private sql: Sql) {}
+
+  async put(_projectId: string, itemId: string, screenshot: Screenshot, tx?: Sql) {
+    const db = tx ?? this.sql;
+    await db`insert into frondback.screenshots (item_id, mime, data) values (${itemId}, ${screenshot.mime}, ${screenshot.data})`;
+  }
+
+  async get(projectId: string, itemId: string): Promise<Screenshot | null> {
+    const [row] = await this.sql<Screenshot[]>`
+      select s.mime, s.data from frondback.screenshots s
+      join frondback.items i on i.id = s.item_id
+      where i.project_id = ${projectId} and i.id = ${itemId}`;
+    return row ?? null;
+  }
+}
 
 const isPublic = (sql: Sql, project: string) => sql`i.project_id = ${project} and i.kind = 'idea' and i.confirmed and not i.hidden and i.merged_into is null`;
 
@@ -76,10 +109,15 @@ export const ONLY_PROJECT = "00000000-0000-0000-0000-000000000000";
 
 /** All reads and writes for one project. Nothing in here can reach another one. */
 export class Store {
+  private screenshots: ScreenshotStore;
+
   constructor(
     private sql: Sql,
     readonly project: string = ONLY_PROJECT,
-  ) {}
+    screenshots?: ScreenshotStore,
+  ) {
+    this.screenshots = screenshots ?? new PostgresScreenshotStore(sql);
+  }
 
   async ping() {
     await this.sql`select 1`;
@@ -149,6 +187,9 @@ export class Store {
 
   /** Removes the person, their votes and everything they submitted. */
   async deletePerson(id: string) {
+    const shotItems = this.screenshots.delete
+      ? await this.sql<{ id: string }[]>`select id from frondback.items where person_id = ${id} and project_id = ${this.project} and has_screenshot`
+      : [];
     await this.sql.begin(async (tx) => {
       const [target] = await tx<{ email: string | null; verified_at: Date | null }[]>`
         select email, verified_at from frondback.people where id = ${id} and project_id = ${this.project}`;
@@ -161,6 +202,9 @@ export class Store {
       await tx`delete from frondback.items where person_id = ${id} and project_id = ${this.project}`;
       await tx`delete from frondback.people where id = ${id} and project_id = ${this.project}`;
     });
+    if (this.screenshots.delete) {
+      await Promise.all(shotItems.map((row) => this.screenshots.delete!(this.project, row.id).catch(() => {})));
+    }
   }
 
   // Items
@@ -176,23 +220,32 @@ export class Store {
     context: Context;
     screenshot: Screenshot | null;
   }): Promise<{ id: string; number: number }> {
-    return this.sql.begin(async (tx) => {
+    const customShots = !(this.screenshots instanceof PostgresScreenshotStore);
+    const created = (await this.sql.begin(async (tx) => {
       const [project] = await tx<{ last_number: number }[]>`
         update frondback.projects set last_number = last_number + 1 where id = ${this.project} returning last_number`;
       const [item] = await tx<{ id: string; number: number }[]>`
-        insert into frondback.items (project_id, number, kind, title, body, person_id, public_name, verified, confirmed, context)
+        insert into frondback.items (project_id, number, kind, title, body, person_id, public_name, verified, confirmed, has_screenshot, context)
         values (${this.project}, ${project!.last_number}, ${input.kind}, ${input.title}, ${input.body}, ${input.person?.id ?? null}, ${input.publicName},
-                ${input.verified}, ${input.confirmed}, ${tx.json(input.context as never)})
+                ${input.verified}, ${input.confirmed}, ${Boolean(input.screenshot)}, ${tx.json(input.context as never)})
         returning id, number`;
-      if (input.screenshot) {
-        await tx`insert into frondback.screenshots (item_id, mime, data)
-          values (${item!.id}, ${input.screenshot.mime}, ${input.screenshot.data})`;
+      if (input.screenshot && !customShots) {
+        await this.screenshots.put(this.project, item!.id, input.screenshot, tx as unknown as Sql);
       }
       if (input.kind === "idea" && input.confirmed && input.person) {
         await tx`insert into frondback.votes (item_id, person_id) values (${item!.id}, ${input.person.id})`;
       }
       return item!;
-    }) as Promise<{ id: string; number: number }>;
+    })) as { id: string; number: number };
+    if (input.screenshot && customShots) {
+      try {
+        await this.screenshots.put(this.project, created.id, input.screenshot);
+      } catch (error) {
+        await this.sql`delete from frondback.items where id = ${created.id} and project_id = ${this.project}`;
+        throw error;
+      }
+    }
+    return created;
   }
 
   async publishIdea(itemId: string, personId: string): Promise<number | null> {
@@ -213,6 +266,22 @@ export class Store {
       }
       return item.number;
     }) as Promise<number | null>;
+  }
+
+  /** Lets an owner manually post an unconfirmed idea from the inbox. */
+  async confirmItem(itemId: string): Promise<boolean> {
+    return this.sql.begin(async (tx) => {
+      const [item] = await tx<{ person_id: string | null }[]>`
+        update frondback.items set confirmed = true, updated_at = now()
+        where id = ${itemId} and project_id = ${this.project} and not confirmed
+        returning person_id`;
+      if (!item) return false;
+      await tx`delete from frondback.links where project_id = ${this.project} and item_id = ${itemId} and purpose = 'publish'`;
+      if (item.person_id) {
+        await tx`insert into frondback.votes (item_id, person_id) values (${itemId}, ${item.person_id}) on conflict do nothing`;
+      }
+      return true;
+    }) as Promise<boolean>;
   }
 
   async publicIdeas(options: {
@@ -275,16 +344,43 @@ export class Store {
     }) as Promise<boolean>;
   }
 
-  async items(filter: { kind?: Kind; statuses?: Status[]; search?: string; limit: number; offset: number }): Promise<Item[]> {
+  async items(filter: {
+    kind?: Kind;
+    statuses?: Status[];
+    search?: string;
+    label?: string;
+    hasProposal?: boolean;
+    confirmedOnly?: boolean;
+    limit: number;
+    offset: number;
+  }): Promise<Item[]> {
     const { sql } = this;
     const pattern = filter.search ? `%${filter.search.replace(/[\\%_]/g, "\\$&")}%` : null;
     return sql<Item[]>`
       ${this.itemSelect()}
       where i.project_id = ${this.project} and i.merged_into is null
+        ${filter.confirmedOnly ? sql`and i.confirmed` : sql``}
+        ${filter.hasProposal ? sql`and i.proposal is not null` : sql``}
+        ${filter.label ? sql`and ${filter.label} = any (i.labels)` : sql``}
         ${filter.kind ? sql`and i.kind = ${filter.kind}` : sql``}
         ${filter.statuses ? sql`and i.status in ${sql(filter.statuses)}` : sql``}
         ${pattern ? sql`and (i.title ilike ${pattern} or i.body ilike ${pattern} or p.email ilike ${pattern} or i.labels::text ilike ${pattern})` : sql``}
       order by i.created_at desc limit ${filter.limit} offset ${filter.offset}`;
+  }
+
+  async proposalCount(): Promise<number> {
+    const [row] = await this.sql<{ n: number }[]>`
+      select count(*)::int as n from frondback.items
+      where project_id = ${this.project} and merged_into is null and proposal is not null`;
+    return row?.n ?? 0;
+  }
+
+  async labels(): Promise<string[]> {
+    const rows = await this.sql<{ label: string }[]>`
+      select distinct unnest(labels) as label from frondback.items
+      where project_id = ${this.project} and merged_into is null
+      order by 1 limit 50`;
+    return rows.map((row) => row.label);
   }
 
   async item(number: number): Promise<Item | null> {
@@ -292,20 +388,28 @@ export class Store {
     return item ?? null;
   }
 
+  async mergedItems(itemId: string): Promise<MergedDuplicate[]> {
+    return this.sql<MergedDuplicate[]>`
+      select i.number, i.kind, i.title, p.email, p.name, i.created_at,
+        (i.has_screenshot or exists (select 1 from frondback.screenshots s where s.item_id = i.id)) as has_screenshot
+      from frondback.items i left join frondback.people p on p.id = i.person_id
+      where i.project_id = ${this.project} and i.merged_into = ${itemId}
+      order by i.number`;
+  }
+
   private itemSelect() {
     return this.sql`
       select i.*, p.email, p.name,
         (select m.number from frondback.items m where m.id = i.merged_into) as merged_number,
         (select count(*)::int from frondback.votes v where v.item_id = i.id) as votes,
-        exists (select 1 from frondback.screenshots s where s.item_id = i.id) as has_screenshot
+        (i.has_screenshot or exists (select 1 from frondback.screenshots s where s.item_id = i.id)) as has_screenshot
       from frondback.items i left join frondback.people p on p.id = i.person_id`;
   }
 
   async screenshot(number: number): Promise<Screenshot | null> {
-    const [row] = await this.sql<Screenshot[]>`
-      select s.mime, s.data from frondback.screenshots s
-      join frondback.items i on i.id = s.item_id where i.project_id = ${this.project} and i.number = ${number}`;
-    return row ?? null;
+    const [row] = await this.sql<{ id: string }[]>`
+      select id from frondback.items where project_id = ${this.project} and number = ${number}`;
+    return row ? this.screenshots.get(this.project, row.id) : null;
   }
 
   async messages(itemId: string, kind?: "reply" | "note"): Promise<Message[]> {
@@ -354,7 +458,11 @@ export class Store {
   }
 
   async deleteItem(itemId: string) {
-    await this.sql`delete from frondback.items where id = ${itemId} and project_id = ${this.project}`;
+    const [removed] = await this.sql<{ has_screenshot: boolean }[]>`
+      delete from frondback.items where id = ${itemId} and project_id = ${this.project} returning has_screenshot`;
+    if (removed?.has_screenshot && this.screenshots.delete) {
+      await this.screenshots.delete(this.project, itemId).catch(() => {});
+    }
   }
 
   // One-time links
@@ -362,11 +470,24 @@ export class Store {
   async createLink(input: { purpose: LinkPurpose; email: string; itemId?: string; next?: string; minutes: number }) {
     const token = randomToken();
     await this.sql`delete from frondback.links where expires_at < now()`;
+    await this.cleanExpiredUnconfirmed();
     await this.sql`
       insert into frondback.links (project_id, token_hash, purpose, email, item_id, next, expires_at)
       values (${this.project}, ${hashToken(token)}, ${input.purpose}, ${input.email}, ${input.itemId ?? null}, ${input.next ?? null},
               now() + make_interval(mins => ${input.minutes}))`;
     return token;
+  }
+
+  /** Clears unconfirmed ideas whose confirmation window passed without being opened. */
+  async cleanExpiredUnconfirmed() {
+    await this.sql`
+      delete from frondback.items i
+      where i.project_id = ${this.project} and not i.confirmed and i.created_at < now() - interval '48 hours'
+        and not exists (select 1 from frondback.links l where l.item_id = i.id and l.expires_at > now())`;
+    await this.sql`
+      delete from frondback.people p
+      where p.project_id = ${this.project} and p.verified_at is null and p.created_at < now() - interval '48 hours'
+        and not exists (select 1 from frondback.items i where i.person_id = p.id)`;
   }
 
   /** Looks at a link without using it up. */

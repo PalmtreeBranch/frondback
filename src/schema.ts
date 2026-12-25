@@ -125,4 +125,17 @@ export const migrations: string[] = [
   create unique index people_verified_email on frondback.people (project_id, email) where verified_at is not null;
   create unique index people_unverified_email on frondback.people (project_id, email) where verified_at is null;
   `,
+  `
+  -- Hosted plans, custom domains, outbound webhooks, and pluggable screenshot storage metadata.
+  alter table frondback.projects
+    add column custom_domain text unique,
+    add column plan text not null default 'free',
+    add column entitlements jsonb not null default '{}',
+    add column webhook_url text;
+
+  alter table frondback.items
+    add column has_screenshot boolean not null default false;
+  update frondback.items i set has_screenshot = true
+    where exists (select 1 from frondback.screenshots s where s.item_id = i.id);
+  `,
 ];

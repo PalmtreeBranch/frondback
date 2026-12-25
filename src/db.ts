@@ -13,14 +13,54 @@ function isLocal(url: string) {
   }
 }
 
-export function connect(url: string): Sql {
+const STRIP_PARAMS = ["pgbouncer", "supa", "connection_limit", "pool_timeout", "schema"];
+
+export function isPoolerUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    return (
+      parsed.port === "6543" ||
+      parsed.hostname.includes(".pooler.supabase.") ||
+      parsed.hostname.includes("-pooler.") ||
+      parsed.searchParams.get("pgbouncer") === "true" ||
+      parsed.searchParams.has("supa")
+    );
+  } catch {
+    return false;
+  }
+}
+
+export function parseDatabaseConfig(rawUrl: string, env: Record<string, string | undefined> = process.env) {
+  const poolerEnv = env.DATABASE_POOLER?.trim().toLowerCase();
+  const pooler = poolerEnv ? /^(1|true|yes|on)$/.test(poolerEnv) : isPoolerUrl(rawUrl);
+  const prepare = poolerEnv === "0" || poolerEnv === "false" ? true : !pooler && false;
+  let cleanUrl = rawUrl;
+  try {
+    const parsed = new URL(rawUrl);
+    let changed = false;
+    for (const param of STRIP_PARAMS) {
+      if (parsed.searchParams.has(param)) {
+        parsed.searchParams.delete(param);
+        changed = true;
+      }
+    }
+    if (changed) cleanUrl = parsed.href;
+  } catch {
+    // Non-URL connection strings pass through untouched.
+  }
+  const max = env.VERCEL ? (pooler ? 3 : 1) : 5;
+  return { url: cleanUrl, pooler, prepare, max };
+}
+
+export function connect(rawUrl: string, env: Record<string, string | undefined> = process.env): Sql {
+  const { url, prepare, max } = parseDatabaseConfig(rawUrl, env);
   const explicitSsl = /[?&]sslmode=/.test(url);
   return postgres(url, {
-    max: 5,
+    max,
     idle_timeout: 20,
     connect_timeout: 10,
-    // Transaction poolers (Supabase, Neon, PgBouncer) can't keep prepared statements.
-    prepare: false,
+    // Transaction poolers (Supabase port 6543, Neon, PgBouncer) can't keep prepared statements.
+    prepare,
     onnotice: () => {},
     ...(explicitSsl || isLocal(url) ? {} : { ssl: "require" as const }),
   });

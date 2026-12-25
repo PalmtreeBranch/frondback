@@ -5,35 +5,61 @@ import { normalizeEmail, pseudonym } from "./crypto.ts";
 import type { Sql } from "./db.ts";
 import { sendMail } from "./email.ts";
 import { basics, form, network, render, sameOriginPosts, type Ctx, type Env } from "./http.ts";
-import { cleanName, projectConfig, Projects, projectUrl, siteOrigins, type Project } from "./projects.ts";
-import { Store } from "./store.ts";
+import {
+  cleanName,
+  projectConfig,
+  projectEntitlements,
+  Projects,
+  projectUrl,
+  siteOrigins,
+  type Entitlements,
+  type Project,
+} from "./projects.ts";
+import { Store, type ScreenshotStore } from "./store.ts";
 import { InvalidInput } from "./submission.ts";
 import { FindPage, HomeMessage, HomePage, type StartForm } from "./views/home.tsx";
 
 type Handler = { fetch(request: Request, env: { clientIp?: string }): Response | Promise<Response> };
 
+export type HostedOptions = {
+  screenshots?: ScreenshotStore;
+  entitlementsFor?: (project: Project) => Entitlements;
+};
+
 /**
  * The hosted version. The main address signs people up, and each project gets its
- * own address below it, where the same app runs as on a self-hosted install.
+ * own address below it (or its own custom domain), where the same app runs as on a self-hosted install.
  */
-export function createHosted(server: Server, sql: Sql): Handler {
+export function createHosted(server: Server, sql: Sql, options: HostedOptions = {}): Handler {
   const projects = new Projects(sql);
   const home = createHome(server, sql, projects);
-  const mainHost = new URL(server.url).host;
+  const mainUrl = new URL(server.url);
+  const mainHost = mainUrl.host.toLowerCase();
   const apps = new Map<string, { version: number; app: Handler }>();
 
-  const appFor = (project: Project): Handler => {
+  const appFor = (project: Project, activeOrigin: string): Handler => {
+    const cacheKey = `${project.id}:${activeOrigin}`;
     const version = project.updated_at.getTime();
-    const cached = apps.get(project.id);
+    const cached = apps.get(cacheKey);
     if (cached?.version === version) return cached.app;
-    const app = createApp(projectConfig(server, project), new Store(sql, project.id), {
+    const entitlements = options.entitlementsFor ? options.entitlementsFor(project) : projectEntitlements(project);
+    const app = createApp(projectConfig(server, project, activeOrigin), new Store(sql, project.id, options.screenshots), {
+      entitlements,
+      customDomain: project.custom_domain,
+      mainHost,
       save: (input) => projects.update(project.id, input),
       newKeys: () => projects.newKeys(project.id),
       confirm: () => projects.confirm(project.id),
-      delete: () => projects.delete(project.id),
+      delete: async () => {
+        if (options.screenshots?.delete) {
+          const shots = await sql<{ id: string }[]>`select id from frondback.items where project_id = ${project.id} and has_screenshot`;
+          await Promise.all(shots.map((row) => options.screenshots!.delete!(project.id, row.id).catch(() => {})));
+        }
+        await projects.delete(project.id);
+      },
     });
-    apps.delete(project.id);
-    apps.set(project.id, { version, app });
+    apps.delete(cacheKey);
+    apps.set(cacheKey, { version, app });
     if (apps.size > 200) apps.delete(apps.keys().next().value!);
     return app;
   };
@@ -44,14 +70,23 @@ export function createHosted(server: Server, sql: Sql): Handler {
       const host = url.host.toLowerCase();
       if (host === mainHost) return home.fetch(request, env);
       const slug = host.endsWith(`.${mainHost}`) ? host.slice(0, -mainHost.length - 1) : "";
-      if (!slug && url.pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
-        return home.fetch(new Request(new URL("/health", server.url), { method: request.method }), env);
+      let project: Project | null = null;
+      if (slug) {
+        project = /^[a-z0-9-]{1,40}$/.test(slug) ? await projects.bySlug(slug) : null;
+      } else {
+        const hostname = url.hostname.toLowerCase();
+        if (hostname.includes(".") && !/^(localhost|127\.0\.0\.1)$/.test(hostname)) {
+          project = await projects.byCustomDomain(hostname);
+        }
+        if (!project && url.pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
+          return home.fetch(new Request(new URL("/health", server.url), { method: request.method }), env);
+        }
       }
-      const project = /^[a-z0-9-]{1,40}$/.test(slug) ? await projects.bySlug(slug) : null;
       // Until its owner has opened the emailed link, a project has nothing but that link.
       const open = project?.confirmed_at || url.pathname === "/link" || /^\/(styles\.css|app\.js|icon\.svg|fonts\/)/.test(url.pathname);
       if (!project || !open) return home.fetch(new Request(new URL("/no-project", server.url)), env);
-      return appFor(project).fetch(request, env);
+      const activeOrigin = `${mainUrl.protocol}//${host}`;
+      return appFor(project, activeOrigin).fetch(request, env);
     },
   };
 }

@@ -1,8 +1,8 @@
-import type { Item, Kind, Message, Status } from "../store.ts";
+import type { Item, Kind, MergedDuplicate, Message, Status } from "../store.ts";
 import { KINDS, STATUSES } from "../store.ts";
 import { Chevron, kindLabel, Layout, Notice, Paragraphs, statusLabel, When, type Page } from "./shared.tsx";
 
-const who = (item: Item) => item.name || item.email || "Anonymous";
+const who = (item: Pick<Item, "name" | "email">) => item.name || item.email || "Anonymous";
 
 export function InboxPage(props: {
   page: Page;
@@ -143,7 +143,21 @@ const Proposal = ({ item }: { item: Item }) => {
   );
 };
 
-export function ItemPage({ page, item, messages, notice, error }: { page: Page; item: Item; messages: Message[]; notice?: string; error?: string }) {
+export function ItemPage({
+  page,
+  item,
+  messages,
+  duplicates = [],
+  notice,
+  error,
+}: {
+  page: Page;
+  item: Item;
+  messages: Message[];
+  duplicates?: MergedDuplicate[];
+  notice?: string;
+  error?: string;
+}) {
   const action = `/inbox/${item.number}`;
   const { context } = item;
   const canReply = item.kind === "idea" ? item.confirmed && !item.hidden : Boolean(item.email);
@@ -164,6 +178,7 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
                 </span>
                 <span>{who(item)}</span>
                 {item.verified ? null : <span>Not verified</span>}
+                {!item.confirmed ? <span>Waiting for email confirmation</span> : null}
                 <When date={item.created_at} />
               </p>
               <h1>{item.title}</h1>
@@ -196,6 +211,27 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
                   </li>
                 ))}
               </ol>
+            </section>
+          ) : null}
+          {duplicates.length ? (
+            <section>
+              <h2>Merged duplicates</h2>
+              <ul class="group">
+                {duplicates.map((dup) => (
+                  <li class="pad">
+                    <p class="meta">
+                      <a href={`/inbox/${dup.number}`}>
+                        <strong>
+                          #{dup.number} {dup.title}
+                        </strong>
+                      </a>
+                      <span>{who(dup)}</span>
+                      <When date={dup.created_at} />
+                      {dup.has_screenshot ? <span>Has screenshot</span> : null}
+                    </p>
+                  </li>
+                ))}
+              </ul>
             </section>
           ) : null}
           {messages.length ? (
@@ -327,6 +363,13 @@ export function ItemPage({ page, item, messages, notice, error }: { page: Page; 
               ) : null,
             )}
           </dl>
+          {item.kind === "idea" && !item.confirmed && !item.merged_number ? (
+            <form method="post" action={`${action}/publish`} class="form pad">
+              <button class="button secondary" type="submit">
+                Post on the board
+              </button>
+            </form>
+          ) : null}
           {item.kind === "idea" && item.confirmed && !item.merged_number ? (
             <form method="post" action={`${action}/hidden`} class="form pad">
               <input type="hidden" name="hidden" value={item.hidden ? "0" : "1"} />
