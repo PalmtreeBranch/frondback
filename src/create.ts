@@ -1,6 +1,7 @@
 import { createApp } from "./app.tsx";
 import { readConfig, type Config, type Server } from "./config.ts";
 import { connect, migrate } from "./db.ts";
+import { closeMail } from "./email.ts";
 import { createHosted } from "./hosted.tsx";
 import { Store } from "./store.ts";
 
@@ -17,7 +18,10 @@ export function create(config: Config | Server = readConfig()) {
   return {
     config,
     prepare,
-    close: () => sql.end({ timeout: 5 }),
+    close: async () => {
+      closeMail();
+      await sql.end({ timeout: 5 });
+    },
     async fetch(request: Request, env: { clientIp?: string } = {}): Promise<Response> {
       try {
         await prepare();

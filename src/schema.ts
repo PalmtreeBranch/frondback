@@ -119,4 +119,10 @@ export const migrations: string[] = [
   alter table frondback.links enable row level security;
   alter table frondback.limits enable row level security;
   `,
+  `
+  -- Keep unverified typed emails separate from verified accounts so strangers cannot attach spam to or wipe a real user.
+  alter table frondback.people drop constraint people_project_id_email_key;
+  create unique index people_verified_email on frondback.people (project_id, email) where verified_at is not null;
+  create unique index people_unverified_email on frondback.people (project_id, email) where verified_at is null;
+  `,
 ];

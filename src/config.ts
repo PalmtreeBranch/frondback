@@ -9,6 +9,8 @@ export type Server = {
   email: { from: string; resendKey: string | null; smtpUrl: string | null } | null;
   /** Set when a reverse proxy in front of this server sets x-forwarded-for. */
   trustProxy: boolean;
+  /** Number of trusted reverse-proxy hops appending to x-forwarded-for. */
+  trustProxyHops?: number;
   sourceUrl: string;
   production: boolean;
   /** One address per customer, with sign-up on the main one. */
@@ -55,6 +57,14 @@ function key(env: Env, name: string, required: boolean): string | null {
   return value;
 }
 
+export function parseProxyHops(env: Env): number {
+  const raw = (env.TRUSTED_PROXY_HOPS ?? env.FRONDBACK_TRUST_PROXY ?? "").trim().toLowerCase();
+  if (!raw || raw === "0" || raw === "false") return 0;
+  if (raw === "true") return 1;
+  const hops = Number(raw);
+  return Number.isInteger(hops) && hops > 0 ? Math.min(hops, 10) : 0;
+}
+
 export function readConfig(env: Env = process.env): Config | Server {
   const databaseUrl = env.DATABASE_URL?.trim();
   if (!databaseUrl) throw new Error("DATABASE_URL is missing. Any Postgres connection string works.");
@@ -66,12 +76,14 @@ export function readConfig(env: Env = process.env): Config | Server {
   const from = env.FRONDBACK_EMAIL_FROM?.trim();
   if ((resendKey || smtpUrl) && !from) throw new Error("FRONDBACK_EMAIL_FROM is missing, e.g. Feedback <feedback@example.com>");
 
+  const trustProxyHops = parseProxyHops(env);
   const server: Server = {
     databaseUrl,
     url: origin(env.FRONDBACK_URL, "FRONDBACK_URL"),
     secret,
     email: from && (resendKey || smtpUrl) ? { from, resendKey, smtpUrl } : null,
-    trustProxy: env.FRONDBACK_TRUST_PROXY === "1",
+    trustProxy: trustProxyHops > 0,
+    trustProxyHops,
     sourceUrl: env.FRONDBACK_SOURCE_URL?.trim() || "https://github.com/PalmtreeBranch/frondback",
     production: env.NODE_ENV === "production" || Boolean(env.VERCEL),
     hosted: env.FRONDBACK_HOSTED === "1",

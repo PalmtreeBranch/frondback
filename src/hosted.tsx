@@ -44,6 +44,9 @@ export function createHosted(server: Server, sql: Sql): Handler {
       const host = url.host.toLowerCase();
       if (host === mainHost) return home.fetch(request, env);
       const slug = host.endsWith(`.${mainHost}`) ? host.slice(0, -mainHost.length - 1) : "";
+      if (!slug && url.pathname === "/health" && (request.method === "GET" || request.method === "HEAD")) {
+        return home.fetch(new Request(new URL("/health", server.url), { method: request.method }), env);
+      }
       const project = /^[a-z0-9-]{1,40}$/.test(slug) ? await projects.bySlug(slug) : null;
       // Until its owner has opened the emailed link, a project has nothing but that link.
       const open = project?.confirmed_at || url.pathname === "/link" || /^\/(styles\.css|app\.js|icon\.svg|fonts\/)/.test(url.pathname);
@@ -66,7 +69,12 @@ function createHome(server: Server, sql: Sql, projects: Projects) {
   app.notFound((c) => missing(c));
   app.get("/health", async (c) => {
     c.header("Cache-Control", "no-store");
-    await limits.ping();
+    try {
+      await limits.ping();
+    } catch (error) {
+      console.error("Database check failed:", error);
+      return c.json({ ok: false, database: false, hosted: true }, 503);
+    }
     return c.json({ ok: true, database: true, email: Boolean(server.email), hosted: true });
   });
   sameOriginPosts(app, new URL(server.url).origin, (c) =>

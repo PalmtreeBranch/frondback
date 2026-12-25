@@ -52,8 +52,15 @@ test("without email, private bug reports still work and nobody gets a dead end",
 });
 
 test("secrets are removed before anything leaves the page", () => {
-  assert.equal(cleanUrl("https://shop.test/a?tab=2&access_token=abc#id_token=x"), "https://shop.test/a?tab=2&access_token=[removed]");
-  const text = redact("GET /x?tab=2&api_key=123 Bearer abc.def-1 for anna@people.test sk_live_abcdefghijklmnop eyJhbGci.eyJzdWIi.sig");
-  for (const secret of ["123", "abc.def-1", "anna@", "sk_live", "eyJ"]) assert.ok(!text.includes(secret), `${secret} in ${text}`);
-  assert.ok(text.includes("tab=2"));
+  assert.equal(
+    cleanUrl("https://shop.test/a?tab=2&design=9&author=kai&zipcode=90210&country_code=SE&code=oauth_secret&apiKey=k1&access_token=abc#id_token=x"),
+    "https://shop.test/a?tab=2&design=9&author=kai&zipcode=90210&country_code=SE&code=[removed]&apiKey=[removed]&access_token=[removed]",
+  );
+  const text = redact(
+    "GET /x?tab=2&design=4&api_key=123 Bearer abc.def-1 for anna@people.test sk_live_abcdefghijklmnop github_pat_1234567890abcdefghij12345 AKIA1234567890ABCDEF re_1234567890abcdef eyJhbGci.eyJzdWIi.sig",
+  );
+  for (const secret of ["123", "abc.def-1", "anna@", "sk_live", "github_pat_", "AKIA1234", "re_1234", "eyJ"]) {
+    assert.ok(!text.includes(secret), `${secret} in ${text}`);
+  }
+  assert.ok(text.includes("tab=2") && text.includes("design=4"));
 });

@@ -33,6 +33,7 @@ export async function start(overrides = {}) {
     ...overrides,
   };
   const mail = [];
+  const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
     if (url !== "https://api.resend.com/emails") throw new Error(`Unexpected request to ${url}`);
     mail.push(JSON.parse(init.body));
@@ -77,6 +78,7 @@ export async function start(overrides = {}) {
     return response.headers.get("set-cookie").split(";")[0];
   };
   const stop = async () => {
+    if (globalThis.fetch !== previousFetch) globalThis.fetch = previousFetch;
     await app.close();
     await sql.end();
     await admin.unsafe(`drop database ${name} with (force)`);

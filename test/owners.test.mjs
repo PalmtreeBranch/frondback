@@ -103,3 +103,16 @@ test("inbox search treats special characters as plain text", async () => {
   assert.ok(hit.text.includes("Shows 100% twice"));
   assert.ok(!(await t.get("/inbox?q=1%250", owner)).text.includes("Shows 100% twice"));
 });
+
+test("another visitor spamming owner sign-in cannot lock the owner out, and extra cookie dots fail", async () => {
+  const attackerIp = "198.51.100.77";
+  for (let i = 0; i < 5; i++) {
+    assert.equal((await t.post("/sign-in", { email: OWNER, next: "/inbox" }, { ip: attackerIp })).status, 200);
+  }
+  assert.equal((await t.post("/sign-in", { email: OWNER, next: "/inbox" }, { ip: attackerIp })).status, 503);
+
+  const realOwnerRes = await t.post("/sign-in", { email: OWNER, next: "/inbox" }, { ip: "198.51.100.88" });
+  assert.equal(realOwnerRes.status, 200);
+
+  assert.equal((await t.get("/inbox", `${owner}.trailing`)).status, 303);
+});

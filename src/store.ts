@@ -88,11 +88,18 @@ export class Store {
   // People
 
   async personByEmail(email: string, options: { verified: boolean }): Promise<Person> {
-    const verifiedAt = options.verified ? new Date() : null;
+    if (options.verified) {
+      const [person] = await this.sql<Person[]>`
+        insert into frondback.people (project_id, email, verified_at) values (${this.project}, ${email}, now())
+        on conflict (project_id, email) where verified_at is not null do update
+          set verified_at = coalesce(frondback.people.verified_at, excluded.verified_at)
+        returning id, email, name, verified_at`;
+      return person!;
+    }
     const [person] = await this.sql<Person[]>`
-      insert into frondback.people (project_id, email, verified_at) values (${this.project}, ${email}, ${verifiedAt})
-      on conflict (project_id, email) do update
-        set verified_at = coalesce(frondback.people.verified_at, excluded.verified_at)
+      insert into frondback.people (project_id, email, verified_at) values (${this.project}, ${email}, null)
+      on conflict (project_id, email) where verified_at is null do update
+        set email = excluded.email
       returning id, email, name, verified_at`;
     return person!;
   }
@@ -100,23 +107,41 @@ export class Store {
   /** Your backend vouched for this user, so their email counts as verified. */
   async personByIdentity(identity: Identity): Promise<Person> {
     return this.sql.begin(async (tx) => {
-      await tx`select pg_advisory_xact_lock(hashtext(${this.project + identity.id}))`;
+      await tx`select pg_advisory_xact_lock(hashtext(${this.project + ":" + identity.id}))`;
+      if (identity.email) {
+        await tx`select pg_advisory_xact_lock(hashtext(${this.project + ":email:" + identity.email}))`;
+      }
       const [known] = await tx<Person[]>`
         update frondback.people p set
           name = coalesce(${identity.name}, name),
+          verified_at = coalesce(verified_at, now()),
           email = case
             when ${identity.email}::text is null
               or exists (select 1 from frondback.people o where o.project_id = p.project_id and o.email = ${identity.email} and o.id <> p.id) then email
             else ${identity.email} end
         where project_id = ${this.project} and external_id = ${identity.id} returning id, email, name, verified_at`;
       if (known) return known;
+      if (identity.email) {
+        const [matched] = await tx<Person[]>`
+          update frondback.people set
+            external_id = ${identity.id},
+            name = coalesce(${identity.name}, name)
+          where project_id = ${this.project} and email = ${identity.email} and verified_at is not null and external_id is null
+          returning id, email, name, verified_at`;
+        if (matched) return matched;
+      }
       const [person] = await tx<Person[]>`
         insert into frondback.people (project_id, email, external_id, name, verified_at)
-        values (${this.project}, ${identity.email}, ${identity.id}, ${identity.name}, now())
-        on conflict (project_id, email) do update set
-          external_id = coalesce(frondback.people.external_id, excluded.external_id),
-          name = coalesce(excluded.name, frondback.people.name),
-          verified_at = coalesce(frondback.people.verified_at, now())
+        values (
+          ${this.project},
+          case
+            when ${identity.email}::text is null
+              or exists (select 1 from frondback.people o where o.project_id = ${this.project} and o.email = ${identity.email} and o.verified_at is not null) then null
+            else ${identity.email} end,
+          ${identity.id},
+          ${identity.name},
+          now()
+        )
         returning id, email, name, verified_at`;
       return person!;
     }) as Promise<Person>;
@@ -125,8 +150,14 @@ export class Store {
   /** Removes the person, their votes and everything they submitted. */
   async deletePerson(id: string) {
     await this.sql.begin(async (tx) => {
-      await tx`delete from frondback.links where project_id = ${this.project}
-        and email = (select email from frondback.people where id = ${id} and project_id = ${this.project})`;
+      const [target] = await tx<{ email: string | null; verified_at: Date | null }[]>`
+        select email, verified_at from frondback.people where id = ${id} and project_id = ${this.project}`;
+      if (!target) return;
+      if (target.email && target.verified_at) {
+        await tx`delete from frondback.links where project_id = ${this.project} and email = ${target.email}`;
+      } else if (target.email) {
+        await tx`delete from frondback.links where project_id = ${this.project} and email = ${target.email} and purpose = 'publish'`;
+      }
       await tx`delete from frondback.items where person_id = ${id} and project_id = ${this.project}`;
       await tx`delete from frondback.people where id = ${id} and project_id = ${this.project}`;
     });
@@ -166,11 +197,20 @@ export class Store {
 
   async publishIdea(itemId: string, personId: string): Promise<number | null> {
     return this.sql.begin(async (tx) => {
+      const [before] = await tx<{ person_id: string | null }[]>`
+        select person_id from frondback.items where id = ${itemId} and project_id = ${this.project}`;
+      if (!before) return null;
       const [item] = await tx<{ number: number }[]>`
-        update frondback.items set confirmed = true, verified = true, updated_at = now()
-        where id = ${itemId} and project_id = ${this.project} and person_id = ${personId} returning number`;
+        update frondback.items set person_id = ${personId}, confirmed = true, verified = true, updated_at = now()
+        where id = ${itemId} and project_id = ${this.project} returning number`;
       if (!item) return null;
       await tx`insert into frondback.votes (item_id, person_id) values (${itemId}, ${personId}) on conflict do nothing`;
+      if (before.person_id && before.person_id !== personId) {
+        await tx`
+          delete from frondback.people p
+          where p.id = ${before.person_id} and p.project_id = ${this.project} and p.verified_at is null
+            and not exists (select 1 from frondback.items i where i.person_id = p.id)`;
+      }
       return item.number;
     }) as Promise<number | null>;
   }

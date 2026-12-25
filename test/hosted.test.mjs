@@ -173,3 +173,24 @@ test("a self-hosted install has no way to change projects from the web", async (
   assert.equal((await own.request("/api/connect", { method: "POST" })).status, 401);
   await own.stop();
 });
+
+test("container healthchecks on 127.0.0.1 succeed in hosted mode and visitor mail caps do not lock owners out", async () => {
+  const localHealth = await call("http://127.0.0.1:3000/health");
+  assert.equal(localHealth.status, 200);
+  assert.deepEqual(await localHealth.json(), { ok: true, database: true, email: true, hosted: true });
+  assert.equal((await call("http://nobody.frond.test/health")).status, 404);
+
+  const p = await project("Quota Shop", "quota-owner@people.test", "quotashop.test");
+  const slugRow = (await t.sql`select id from frondback.projects where slug = 'quota-shop'`)[0];
+  // Exhaust visitor daily mail cap and global visitor link cap for this project.
+  await t.sql`
+    insert into frondback.limits (key, count, resets_at) values
+      (${`${slugRow.id}:mail`}, 100, now() + interval '1 day'),
+      (${`${slugRow.id}:link:all`}, 200, now() + interval '1 hour')`;
+  assert.equal((await send(p.base, { kind: "idea", title: "Blocked visitor idea", email: "v@people.test" })).status, 503);
+
+  // Owner sign-in still succeeds despite exhausted visitor mail and link pools.
+  const signInRes = await call(`${p.base}/sign-in`, { fields: { email: "quota-owner@people.test" } });
+  assert.equal(signInRes.status, 200);
+  assert.ok(lastMail("quota-owner@people.test").text.includes("/link?token="));
+});

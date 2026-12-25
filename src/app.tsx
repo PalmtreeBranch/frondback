@@ -94,22 +94,35 @@ export function createApp(config: Config, store: Store, account?: Account) {
   const allowIp = (c: Ctx, action: string, max: number, minutes = 60) =>
     store.allow(`${action}:${pseudonym(config.secret, network(c.env?.clientIp))}`, max, minutes);
 
-  const mail = async (input: Mail) => (!account || (await store.allow("mail", HOSTED_MAIL_PER_DAY, 24 * 60))) && sendMail(config, input);
+  const mail = async (input: Mail, pool: "visitor" | "owner" = "visitor") => {
+    const allowed = !account || (await store.allow(pool === "owner" ? "mail:owner" : "mail", HOSTED_MAIL_PER_DAY, 24 * 60));
+    return allowed && sendMail(config, input);
+  };
 
-  /** Mail that a visitor can trigger to an address they typed, so it is capped per address and overall. */
-  const sendLink = async (input: { purpose: "sign_in" | "publish"; email: string; itemId?: string; next?: string }) => {
-    if (!(await store.allow(`link:${pseudonym(config.secret, input.email)}`, 5, 60))) return false;
-    if (!(await store.allow("link:all", 200, 60))) return false;
+  /** Mail that a visitor can trigger to an address they typed, with separate pools so visitor spam cannot lock owners out. */
+  const sendLink = async (c: Ctx, input: { purpose: "sign_in" | "publish"; email: string; itemId?: string; next?: string }) => {
+    const emailHash = pseudonym(config.secret, input.email);
+    const ownerSignIn = input.purpose === "sign_in" && config.ownerEmails.includes(input.email);
+    if (ownerSignIn) {
+      if (!(await allowIp(c, `owner-link:${emailHash}`, 5, 60))) return false;
+      if (!(await store.allow(`link:owner:${emailHash}`, 30, 15))) return false;
+    } else {
+      if (!(await store.allow(`link:${emailHash}`, 5, 60))) return false;
+      if (!(await store.allow("link:all", 200, 60))) return false;
+    }
     const publish = input.purpose === "publish";
     const token = await store.createLink({ ...input, minutes: publish ? 24 * 60 : 20 });
-    return mail({
-      to: input.email,
-      subject: publish ? `Confirm your idea for ${config.name}` : `Sign in to ${config.name} feedback`,
-      text: publish
-        ? `You shared an idea for ${config.name}. Open the link to put it on the public board. It works for 24 hours.\n\nIf this wasn't you, ignore this email and nothing is posted.`
-        : `Open the link to sign in to ${config.name} feedback. It works once, for 20 minutes.\n\nIf you didn't ask for this, ignore this email.`,
-      link: { label: publish ? "Post my idea" : "Sign in", url: `${config.url}/link?token=${token}` },
-    });
+    return mail(
+      {
+        to: input.email,
+        subject: publish ? `Confirm your idea for ${config.name}` : `Sign in to ${config.name} feedback`,
+        text: publish
+          ? `You shared an idea for ${config.name}. Open the link to put it on the public board. It works for 24 hours.\n\nIf this wasn't you, ignore this email and nothing is posted.`
+          : `Open the link to sign in to ${config.name} feedback. It works once, for 20 minutes.\n\nIf you didn't ask for this, ignore this email.`,
+        link: { label: publish ? "Post my idea" : "Sign in", url: `${config.url}/link?token=${token}` },
+      },
+      ownerSignIn ? "owner" : "visitor",
+    );
   };
 
   const canEmail = Boolean(config.email) || !config.production;
@@ -134,12 +147,15 @@ export function createApp(config: Config, store: Store, account?: Account) {
   const sendReply = async (item: Item, body: string) => {
     await store.addMessage(item.id, "reply", "owner", body);
     if (!item.email) return true;
-    return mail({
-      to: item.email,
-      subject: `Re: ${item.title}`,
-      text: `You wrote to ${config.name}: "${item.title}"\n\n${body}`,
-      link: item.kind === "idea" ? { label: "See it on the board", url: `${config.url}/ideas/${item.number}` } : undefined,
-    });
+    return mail(
+      {
+        to: item.email,
+        subject: `Re: ${item.title}`,
+        text: `You wrote to ${config.name}: "${item.title}"\n\n${body}`,
+        link: item.kind === "idea" ? { label: "See it on the board", url: `${config.url}/ideas/${item.number}` } : undefined,
+      },
+      "owner",
+    );
   };
 
   basics(app, config);
@@ -236,7 +252,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       screenshot: submission.screenshot,
     });
     if (!confirmed) {
-      const sent = await sendLink({ purpose: "publish", email: person!.email!, itemId: item.id });
+      const sent = await sendLink(c, { purpose: "publish", email: person!.email!, itemId: item.id });
       if (!sent) {
         await store.deleteItem(item.id);
         return c.json({ error: "We couldn't send the confirmation email. Try again later." }, 503);
@@ -329,7 +345,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       await notifyOwners({ ...submission, number: item.number });
       return c.redirect(`/ideas/${item.number}?notice=posted`, 303);
     }
-    if (!(await sendLink({ purpose: "publish", email: person.email!, itemId: item.id }))) {
+    if (!(await sendLink(c, { purpose: "publish", email: person.email!, itemId: item.id }))) {
       await store.deleteItem(item.id);
       return fail("We couldn't send the confirmation email. Try again later.", 503);
     }
@@ -374,7 +390,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
     if (!email) return fail("That email address doesn't look right.", 400);
     if (!canEmail) return fail("Signing in needs email, and it isn't set up yet.", 503);
     if (!(await allowIp(c, "sign-in", 10))) return fail("Too many tries. Wait an hour and try again.", 429);
-    if (!(await sendLink({ purpose: "sign_in", email, next }))) return fail("We couldn't send the email. Try again later.", 503);
+    if (!(await sendLink(c, { purpose: "sign_in", email, next }))) return fail("We couldn't send the email. Try again later.", 503);
     return message(c, 200, "Check your email", `We sent a link to ${email}. It works for 20 minutes.`);
   });
 
