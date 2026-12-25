@@ -9,8 +9,10 @@ const server = serve({
   hostname: process.env.FRONDBACK_LISTEN || undefined,
   fetch: (request, env) => {
     const { incoming } = env as HttpBindings;
-    // The last hop is the one your own proxy added. Earlier ones can be made up.
-    const forwarded = app.config.trustProxy ? String(incoming.headers["x-forwarded-for"] ?? "").split(",").at(-1)?.trim() : "";
+    // Count back through the hops your own proxies added. Earlier entries can be forged by the client.
+    const hops = app.config.trustProxyHops ?? (app.config.trustProxy ? 1 : 0);
+    const chain = hops > 0 ? String(incoming.headers["x-forwarded-for"] ?? "").split(",").map((part) => part.trim()).filter(Boolean) : [];
+    const forwarded = chain.length ? chain[Math.max(0, chain.length - hops)] : "";
     return app.fetch(request, { clientIp: forwarded || incoming.socket.remoteAddress });
   },
 });

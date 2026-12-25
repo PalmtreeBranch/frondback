@@ -1,5 +1,6 @@
 import { KINDS, type Context, type Kind, type LogLine, type Screenshot } from "./store.ts";
 import { normalizeEmail } from "./crypto.ts";
+import { cleanUrl, redact } from "./widget/redact.ts";
 
 export class InvalidInput extends Error {}
 
@@ -38,7 +39,7 @@ function parseContext(value: unknown): Context {
   const raw = value as Record<string, unknown>;
   const context: Context = parseSource(raw);
   const page = text(raw.page, 2000);
-  if (/^https?:\/\//i.test(page)) context.page = page;
+  if (/^https?:\/\//i.test(page)) context.page = cleanUrl(page).slice(0, 2000);
   for (const [key, max] of [["browser", 400], ["screen", 60], ["language", 40], ["version", 120], ["question", 200]] as const) {
     const part = text(raw[key], max);
     if (part) context[key] = part;
@@ -46,7 +47,7 @@ function parseContext(value: unknown): Context {
   if (raw.details && typeof raw.details === "object") {
     const details = Object.entries(raw.details).slice(0, 20).flatMap(([name, detail]) => {
       const key = text(name, 60);
-      const value = text(["string", "number", "boolean"].includes(typeof detail) ? String(detail) : "", 500);
+      const value = text(["string", "number", "boolean"].includes(typeof detail) ? redact(String(detail)) : "", 500);
       return key && value ? [[key, value] as const] : [];
     });
     if (details.length) context.details = Object.fromEntries(details);
@@ -55,7 +56,7 @@ function parseContext(value: unknown): Context {
     context.logs = raw.logs.slice(-20).flatMap((entry): LogLine[] => {
       if (!entry || typeof entry !== "object") return [];
       const line = entry as Record<string, unknown>;
-      const message = text(line.message, 2000);
+      const message = redact(text(line.message, 2000)).slice(0, 2000);
       return message ? [{ level: text(line.level, 20) || "error", message, at: text(line.at, 40) }] : [];
     });
   }
@@ -65,8 +66,15 @@ function parseContext(value: unknown): Context {
 /** The first line becomes the title when the person only wrote one block of text. */
 export function splitTitle(title: string, body: string): { title: string; body: string } {
   if (title) return { title, body };
-  const firstLine = body.split("\n")[0]!.trim();
-  if (firstLine.length <= 100) return { title: firstLine, body: body.slice(body.indexOf("\n") === -1 ? body.length : body.indexOf("\n")).trim() };
+  const lines = body.split("\n");
+  let firstLine = "";
+  let index = 0;
+  while (index < lines.length && firstLine.length < 3) {
+    const next = lines[index++]!.trim();
+    if (next) firstLine = firstLine ? `${firstLine} ${next}` : next;
+  }
+  const rest = lines.slice(index).join("\n").trim();
+  if (firstLine.length <= 100) return { title: firstLine, body: rest };
   const cut = firstLine.slice(0, 90);
   return { title: `${cut.slice(0, Math.max(cut.lastIndexOf(" "), 60))}…`, body };
 }

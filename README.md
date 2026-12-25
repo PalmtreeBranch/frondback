@@ -40,6 +40,7 @@ You need Postgres 15 or newer, somewhere to run it (Vercel or Docker) and a way 
 | [Get started](docs/README.md) | What you need, the setup, and how to check it |
 | [Put it where it fits](docs/placement.md) | Buttons, forms in a page, questions, errors, and your own look |
 | [Signed-in users](docs/signed-in-users.md) | Skip the email step for people with an account |
+| [Next.js and React](docs/nextjs-integration.md) | App Router, TypeScript types, first-party proxy, and strict CSP |
 | [Work the inbox](docs/inbox.md) | What you do, what your agent does, and the API |
 | [Settings](docs/settings.md) | Every environment variable |
 | [Privacy and security](docs/privacy.md) | What is stored, what is covered, what is public |
@@ -52,6 +53,6 @@ Two guides are written for agents: [SETUP.md](SETUP.md) installs Frondback, and 
 
 ## License
 
-[AGPL-3.0](LICENSE). Use it for any product, commercial ones included. Adding the form doesn't affect your own product's code. If you change Frondback and let others use your version, share your changes, and set `FRONDBACK_SOURCE_URL` to where they are.
+[AGPL-3.0](LICENSE) for the server, and [MIT](src/widget/LICENSE) for the client widget in `src/widget/`. Use it for any product, commercial ones included. Adding the form doesn't affect your own product's code. If you change Frondback and let others use your version, share your changes, and set `FRONDBACK_SOURCE_URL` to where they are.
 
 The fonts, [Geist](https://github.com/vercel/geist-font) and [Inter](https://github.com/rsms/inter), are under the SIL Open Font License.

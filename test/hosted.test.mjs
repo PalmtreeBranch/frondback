@@ -163,13 +163,72 @@ test("finding your inbox never tells who has one", async () => {
   assert.equal(lastMail("x@people.test"), undefined);
 });
 
-test("a self-hosted install has no way to change projects from the web", async () => {
+test("a self-hosted install supports setup codes and key copying without exposing hosted project deletion", async () => {
   const own = await start();
   const cookie = await own.signIn("owner@shop.test");
-  assert.match((await own.get("/settings", cookie)).text, /connect\.md/);
-  assert.doesNotMatch((await own.get("/settings", cookie)).text, /Delete project|Copy agent key/);
+  const settingsHtml = (await own.get("/settings", cookie)).text;
+  assert.match(settingsHtml, /connect\.md/);
+  assert.match(settingsHtml, /Copy agent key/);
+  assert.doesNotMatch(settingsHtml, /Delete project|Replace both keys/);
   assert.equal((await own.post("/settings/delete", { confirm: "Shop" }, { cookie })).status, 404);
   assert.match((await own.get("/connect.md")).text, /http:\/\/feedback\.test\/widget\.js/);
   assert.equal((await own.request("/api/connect", { method: "POST" })).status, 401);
+
+  const codePage = await (await own.post("/settings/code", {}, { cookie })).text();
+  const code = codePage.match(/setup code is ([\w-]+)/)[1];
+  const connected = await own.request("/api/connect", { method: "POST", headers: { authorization: `Bearer ${code}` } });
+  assert.equal(connected.status, 200);
+  assert.match(await connected.text(), /FRONDBACK_AGENT_KEY=/);
+  assert.equal((await own.request("/api/connect", { method: "POST", headers: { authorization: `Bearer ${code}` } })).status, 401);
   await own.stop();
+});
+
+test("container healthchecks on 127.0.0.1 succeed in hosted mode and visitor mail caps do not lock owners out", async () => {
+  const localHealth = await call("http://127.0.0.1:3000/health");
+  assert.equal(localHealth.status, 200);
+  assert.deepEqual(await localHealth.json(), { ok: true, database: true, email: true, hosted: true });
+  assert.equal((await call("http://nobody.frond.test/health")).status, 404);
+
+  const p = await project("Quota Shop", "quota-owner@people.test", "quotashop.test");
+  const slugRow = (await t.sql`select id from frondback.projects where slug = 'quota-shop'`)[0];
+  // Exhaust visitor daily mail cap and global visitor link cap for this project.
+  await t.sql`
+    insert into frondback.limits (key, count, resets_at) values
+      (${`${slugRow.id}:mail`}, 100, now() + interval '1 day'),
+      (${`${slugRow.id}:link:all`}, 200, now() + interval '1 hour')`;
+  assert.equal((await send(p.base, { kind: "idea", title: "Blocked visitor idea", email: "v@people.test" })).status, 503);
+
+  // Owner sign-in still succeeds despite exhausted visitor mail and link pools.
+  const signInRes = await call(`${p.base}/sign-in`, { fields: { email: "quota-owner@people.test" } });
+  assert.equal(signInRes.status, 200);
+  assert.ok(lastMail("quota-owner@people.test").text.includes("/link?token="));
+});
+
+test("pro plans unlock custom domains and white-label branding in hosted mode", async () => {
+  const pro = await project("Pro Cloud", "pro@people.test", "procloud.test");
+  await t.sql`update frondback.projects set plan = 'pro', updated_at = clock_timestamp() where slug = 'pro-cloud'`;
+
+  const saved = await call(`${pro.base}/settings/project`, {
+    fields: {
+      name: "Pro Cloud",
+      sites: "procloud.test\n*-proteam.vercel.app",
+      owners: "pro@people.test",
+      custom_domain: "feedback.procloud.test",
+    },
+    cookie: pro.cookie,
+  });
+  assert.equal(saved.status, 303);
+
+  // Requests routed via the custom domain work, hide OSS footer branding, and accept wildcard preview origins.
+  const boardRes = await call("http://feedback.procloud.test/");
+  assert.equal(boardRes.status, 200);
+  const boardText = await boardRes.text();
+  assert.match(boardText, /What should Pro Cloud do next\?/);
+  assert.doesNotMatch(boardText, /Runs on <a[^>]*>Frondback<\/a>/);
+
+  const previewSend = await call("http://feedback.procloud.test/api/feedback", {
+    json: { kind: "bug", body: "Preview deploy bug report" },
+    headers: { origin: "https://app-git-branch-proteam.vercel.app", "content-type": "application/json" },
+  });
+  assert.equal(previewSend.status, 201);
 });

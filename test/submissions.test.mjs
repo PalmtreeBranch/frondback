@@ -146,3 +146,56 @@ test("the product can say where a form was opened and add facts", async () => {
   assert.equal((await t.get(`/ideas/${comment.body.number}`)).status, 404);
   assert.doesNotMatch((await t.get("/")).text, /Good, thanks/);
 });
+
+test("unverified emails stay separate from verified users, and duplicate external_id emails do not misattribute", async () => {
+  const ownerCookie = await t.signIn(OWNER);
+  const aliceIdea = await t.send(
+    { kind: "idea", title: "Alice verified idea" },
+    { token: identity({ sub: "alice-1", email: "alice@people.test", name: "Alice" }), ...fresh() },
+  );
+  assert.equal(aliceIdea.status, 201);
+
+  // An unauthenticated stranger types Alice's email on a spam bug; deleting that person only removes the unverified records.
+  const spoofed = await t.send({ kind: "bug", body: "Spoofed spam bug", email: "alice@people.test" }, fresh());
+  assert.equal(spoofed.status, 201);
+  await t.post(`/inbox/${spoofed.body.number}/delete`, { scope: "person" }, { cookie: ownerCookie });
+  assert.equal((await t.get(`/ideas/${aliceIdea.body.number}`)).status, 200, "Alice's verified idea remains intact");
+
+  // Another authenticated account claiming Alice's email gets its own person row instead of Alice's.
+  const bobBug = await t.send(
+    { kind: "bug", body: "Bob report with stale shared email" },
+    { token: identity({ sub: "bob-2", email: "alice@people.test", name: "Bob" }), ...fresh() },
+  );
+  assert.equal(bobBug.status, 201);
+  const [aliceRow] = await t.sql`select id from frondback.people where external_id = 'alice-1'`;
+  const [bobRow] = await t.sql`select id, email, name from frondback.people where external_id = 'bob-2'`;
+  assert.ok(aliceRow && bobRow && aliceRow.id !== bobRow.id);
+  assert.equal(bobRow.name, "Bob");
+  assert.equal(bobRow.email, null);
+});
+
+test("multi-line reports with short greetings succeed, server redacts raw context, and IP ports share one bucket", async () => {
+  const greeted = await t.send(
+    {
+      kind: "bug",
+      body: "Hi\nThe checkout button fails on iOS\nHappens after tapping Apple Pay",
+      context: {
+        page: "https://shop.test/pay?design=14&author=kai&access_token=topsecret",
+        details: { keyNote: "Bearer secret-jwt-value" },
+        logs: [{ level: "error", message: "Token github_pat_1234567890abcdefghij12345 leaked" }],
+      },
+    },
+    fresh(),
+  );
+  assert.equal(greeted.status, 201);
+  const [saved] = await t.sql`select title, body, context from frondback.items where number = ${greeted.body.number}`;
+  assert.equal(saved.title, "Hi The checkout button fails on iOS");
+  assert.equal(saved.body, "Happens after tapping Apple Pay");
+  assert.equal(saved.context.page, "https://shop.test/pay?design=14&author=kai&access_token=%5Bremoved%5D".replace("%5Bremoved%5D", "[removed]"));
+  assert.ok(!JSON.stringify(saved.context).includes("topsecret") && !JSON.stringify(saved.context).includes("github_pat_"));
+
+  for (let i = 0; i < 15; i++) {
+    assert.equal((await t.send({ kind: "bug", body: `Port report ${i}` }, { ip: `203.0.113.99:${20000 + i}` })).status, 201);
+  }
+  assert.equal((await t.send({ kind: "bug", body: "Mapped IPv4 with port" }, { ip: "::ffff:203.0.113.99:44321" })).status, 429);
+});

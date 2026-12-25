@@ -1,3 +1,7 @@
+/**
+ * @license MIT
+ * Copyright (c) PalmtreeBranch. Host products may embed or bundle this widget under the MIT License.
+ */
 import { cleanUrl, redact } from "./redact.ts";
 
 export type Kind = "bug" | "idea" | "comment";
@@ -33,8 +37,43 @@ export type AskOptions = OpenOptions & {
 
 // The server fills this in when it serves the file.
 export const settings = "__FRONDBACK_CONFIG__" as unknown as { url: string; name: string };
-const script = document.currentScript as HTMLScriptElement | null;
-export const option = (name: string) => script?.dataset[name];
+
+function findScript(): HTMLScriptElement | null {
+  if (document.currentScript instanceof HTMLScriptElement) return document.currentScript;
+  return document.querySelector<HTMLScriptElement>("script[data-frondback], script[src*='/widget.js'], script[src$='widget.js']");
+}
+
+const initialScript = findScript();
+export const option = (name: string) => (initialScript?.isConnected ? initialScript : findScript() ?? initialScript)?.dataset[name];
+
+/** Base URL for /api/feedback and /widget-screenshot.js; supports first-party proxying via data-api="/feedback". */
+export function apiBase(): string {
+  const custom = option("api")?.trim();
+  if (!custom) return settings.url;
+  try {
+    return new URL(custom, location.origin).href.replace(/\/+$/, "");
+  } catch {
+    return settings.url;
+  }
+}
+
+/** Checks whether the current SPA path is excluded via data-exclude-paths="/admin,/checkout". */
+export function isExcludedPath(pathname = location.pathname): boolean {
+  const raw = option("excludePaths");
+  if (!raw) return false;
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .some((rule) => {
+      if (rule.includes("*")) {
+        const escaped = rule.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
+        return new RegExp(`^${escaped}$`).test(pathname);
+      }
+      const clean = rule.endsWith("/") && rule.length > 1 ? rule.slice(0, -1) : rule;
+      return pathname === clean || pathname.startsWith(`${clean}/`);
+    });
+}
 
 // Who is signed in
 
@@ -60,6 +99,8 @@ export async function token(): Promise<string | null> {
 // What went wrong on the page
 
 const logs: LogLine[] = [];
+export const clearLogs = () => void (logs.length = 0);
+
 const describe = (value: unknown): string => {
   if (value instanceof Error) return value.stack?.includes(value.message) ? value.stack : `${value.name}: ${value.message}\n${value.stack ?? ""}`;
   if (typeof value === "string") return value;
@@ -71,6 +112,7 @@ const describe = (value: unknown): string => {
 };
 export const record = (level: string, values: unknown[]) => {
   try {
+    if (isExcludedPath()) return;
     const message = redact(values.map(describe).join(" ")).slice(0, 1500);
     if (!message || logs.at(-1)?.message === message) return;
     logs.push({ level, message, at: new Date().toISOString() });
@@ -83,19 +125,28 @@ export const record = (level: string, values: unknown[]) => {
 // Browser extensions and harmless layout warnings aren't your product's fault.
 const NOISE = /ResizeObserver loop|^Script error|AbortError|-extension:\/\//;
 
-export function watchErrors(onError: (error: unknown) => void) {
+export function watchErrors(onError: (error: unknown) => void, signal?: AbortSignal): () => void {
   const seen = (level: string, error: unknown) => {
+    if (isExcludedPath()) return;
     record(level, [error]);
     if (!NOISE.test(describe(error))) onError(error);
   };
-  addEventListener("error", (event) => {
-    if (event instanceof ErrorEvent) seen("error", event.error ?? `${event.message} (${event.filename}:${event.lineno})`);
-  });
-  addEventListener("unhandledrejection", (event) => seen("unhandled rejection", event.reason));
+  addEventListener(
+    "error",
+    (event) => {
+      if (event instanceof ErrorEvent) seen("error", event.error ?? `${event.message} (${event.filename}:${event.lineno})`);
+    },
+    { signal },
+  );
+  addEventListener("unhandledrejection", (event) => seen("unhandled rejection", event.reason), { signal });
   const original = console.error;
-  console.error = function (...values: unknown[]) {
+  const wrapped = function (...values: unknown[]) {
     record("console.error", values);
     return original.apply(console, values);
+  };
+  console.error = wrapped;
+  return () => {
+    if (console.error === wrapped) console.error = original;
   };
 }
 

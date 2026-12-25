@@ -1,4 +1,8 @@
-import { context, emit, move, option, record, settings, token, type Kind, type OpenOptions } from "./core.ts";
+/**
+ * @license MIT
+ * Copyright (c) PalmtreeBranch. Host products may embed or bundle this widget under the MIT License.
+ */
+import { apiBase, context, emit, move, option, record, settings, token, type Kind, type OpenOptions } from "./core.ts";
 import css from "./widget.css";
 
 type Shot = typeof import("./screenshot.ts");
@@ -20,8 +24,14 @@ export function isolate(host: HTMLElement): ShadowRoot {
   // A constructed stylesheet works on sites that block inline styles.
   if (!sheet) (sheet = new CSSStyleSheet()).replaceSync(css);
   root.adoptedStyleSheets = [sheet];
-  // Typing here shouldn't trigger the page's own keyboard shortcuts.
-  for (const type of ["keydown", "keyup", "keypress"]) host.addEventListener(type, (event) => event.stopPropagation());
+  // Typing here shouldn't trigger the page's own keyboard shortcuts, while Tab and Escape still work inside host modals.
+  for (const type of ["keydown", "keyup", "keypress"] as const) {
+    host.addEventListener(type, (event) => {
+      const key = (event as KeyboardEvent).key;
+      if (key === "Escape" || key === "Tab") return;
+      event.stopPropagation();
+    });
+  }
   return root;
 }
 
@@ -187,7 +197,7 @@ export class FeedbackForm {
   private async picture(make: (tool: Shot) => Promise<string>, failed: string) {
     this.showError("");
     try {
-      const data = await make((await import(`${settings.url}/widget-screenshot.js`)) as Shot);
+      const data = await make((await import(`${apiBase()}/widget-screenshot.js`)) as Shot);
       this.setScreenshot(data);
       await this.one<HTMLImageElement>("figure img").decode().catch(() => {});
     } catch {
@@ -233,21 +243,34 @@ export class FeedbackForm {
     button.textContent = "Sending";
     try {
       const signed = await token();
-      const response = await fetch(`${settings.url}/api/feedback`, {
-        method: "POST",
-        credentials: "omit",
-        headers: { "content-type": "application/json", ...(signed ? { authorization: `Bearer ${signed}` } : {}) },
-        body: JSON.stringify({
-          kind,
-          title: kind === "idea" ? title : "",
-          body,
-          email: this.signedIn ? "" : email.value.trim(),
-          website: this.field("website").value,
-          context: context(kind, this.options),
-          screenshot: kind === "bug" ? this.screenshot : "",
-        }),
-      });
-      const result = (await response.json().catch(() => ({}))) as { number?: number; state?: string; url?: string; error?: string };
+      const post = (bearer: string | null) =>
+        fetch(`${apiBase()}/api/feedback`, {
+          method: "POST",
+          credentials: "omit",
+          headers: { "content-type": "application/json", ...(bearer ? { authorization: `Bearer ${bearer}` } : {}) },
+          body: JSON.stringify({
+            kind,
+            title: kind === "idea" ? title : "",
+            body,
+            email: bearer ? "" : email.value.trim(),
+            website: this.field("website").value,
+            context: context(kind, this.options),
+            screenshot: kind === "bug" ? this.screenshot : "",
+          }),
+        });
+      let response = await post(signed);
+      let result = (await response.json().catch(() => ({}))) as { number?: number; state?: string; url?: string; error?: string; code?: string };
+      // If a static signed-in token expired in an open tab, let bug/comment reports still go through or reveal the email field without losing the draft.
+      if (response.status === 401 && result.code === "identity") {
+        this.signedIn = false;
+        this.setKind(this.kind);
+        if (kind !== "idea") {
+          response = await post(null);
+          result = (await response.json().catch(() => ({}))) as { number?: number; state?: string; url?: string; error?: string; code?: string };
+        } else {
+          throw new Error("Your session expired. Add your email below to confirm your idea.");
+        }
+      }
       if (!response.ok) throw new Error(result.error ?? "It couldn't be sent. Try again in a moment.");
       this.resize(() => this.finish(kind, result));
       this.one(".done h2").focus();

@@ -22,11 +22,17 @@ export function seal(secret: string, payload: object): string {
 }
 
 export function unseal<T extends { exp: number }>(secret: string, value: string | undefined): T | null {
-  const [body, signature] = (value ?? "").split(".");
+  const parts = (value ?? "").split(".");
+  if (parts.length !== 2) return null;
+  const [body, signature] = parts as [string, string];
   if (!body || !signature) return null;
   if (!safeEqual(signature, hmac(secret, `session:${body}`).toString("base64url"))) return null;
-  const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as T;
-  return payload.exp > Date.now() / 1000 ? payload : null;
+  try {
+    const payload = JSON.parse(Buffer.from(body, "base64url").toString()) as T;
+    return typeof payload?.exp === "number" && payload.exp > Date.now() / 1000 ? payload : null;
+  } catch {
+    return null;
+  }
 }
 
 export type Identity = { id: string; email: string | null; name: string | null };

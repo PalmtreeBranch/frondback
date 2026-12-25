@@ -1,6 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto";
 import postgres from "postgres";
-import { create } from "../dist/create.mjs";
+import { create, setWebhookLookup } from "../dist/create.mjs";
 
 const server = process.env.TEST_DATABASE_URL ?? "postgres://postgres:postgres@127.0.0.1:5432/postgres";
 export const URL_ = "http://feedback.test";
@@ -8,6 +8,11 @@ export const SITE = "https://shop.test";
 export const OWNER = "owner@shop.test";
 export const IDENTITY_KEY = "i".repeat(40);
 export const AGENT_KEY = "a".repeat(40);
+
+export const defaultWebhookLookup = async (hostname) => {
+  if (hostname.endsWith(".test")) return [{ address: "93.184.216.34", family: 4 }];
+  throw new Error(`Unexpected DNS lookup in test for ${hostname}`);
+};
 
 /** One Frondback on its own empty database, with email captured instead of sent. */
 export async function start(overrides = {}) {
@@ -33,10 +38,19 @@ export async function start(overrides = {}) {
     ...overrides,
   };
   const mail = [];
+  const webhooks = [];
+  setWebhookLookup(defaultWebhookLookup);
+  const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    if (url !== "https://api.resend.com/emails") throw new Error(`Unexpected request to ${url}`);
-    mail.push(JSON.parse(init.body));
-    return Response.json({ id: "test" });
+    if (url === "https://api.resend.com/emails") {
+      mail.push(JSON.parse(init.body));
+      return Response.json({ id: "test" });
+    }
+    if (String(url).startsWith("https://hooks.")) {
+      webhooks.push({ url: String(url), headers: init.headers, raw: init.body, body: JSON.parse(init.body) });
+      return new Response("ok", { status: 200 });
+    }
+    throw new Error(`Unexpected request to ${url}`);
   };
   const app = create(config);
   const sql = postgres(databaseUrl, { max: 1 });
@@ -77,12 +91,14 @@ export async function start(overrides = {}) {
     return response.headers.get("set-cookie").split(";")[0];
   };
   const stop = async () => {
+    if (globalThis.fetch !== previousFetch) globalThis.fetch = previousFetch;
+    setWebhookLookup(null);
     await app.close();
     await sql.end();
     await admin.unsafe(`drop database ${name} with (force)`);
     await admin.end();
   };
-  return { app, sql, mail, request, post, get, send, agent, linkFor, signIn, stop };
+  return { app, sql, mail, webhooks, request, post, get, send, agent, linkFor, signIn, stop };
 }
 
 export const randomIp = () => `198.51.100.${Math.floor(Math.random() * 250)}:${Math.random()}`;

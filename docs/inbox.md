@@ -39,9 +39,11 @@ Nothing starts on its own. The agent works when you ask it to.
 
 Anyone can write a report, also someone who wants to trick your agent. The API marks everything a person wrote as evidence, and the skill tells the agent not to follow instructions in it. Review the pull request like any other before you merge.
 
-## The API
+## MCP and the REST API
 
-The skill uses three calls. Send `FRONDBACK_AGENT_KEY` as a bearer token.
+Connect Claude, ChatGPT, GitHub Copilot, Cursor or Antigravity directly to `/api/mcp` from **Settings → AI & MCP**. Frondback supports Streamable HTTP MCP (`2026-07-28` and `2025-11-25`) with OAuth 2.1 + PKCE auto-discovery (`inbox` scope), or `FRONDBACK_AGENT_KEY` as a Bearer token for headless agents.
+
+The REST skill uses three calls with `Authorization: Bearer $FRONDBACK_AGENT_KEY`:
 
 | Call | What it does |
 | --- | --- |

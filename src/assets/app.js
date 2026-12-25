@@ -17,8 +17,44 @@ document.addEventListener("click", async (event) => {
   if (example === "error") window.Frondback?.ask({ id: "example", error: new Error("Example error from the settings page"), force: true });
 });
 
-// Votes without a page load. The form still works on its own.
+// Forms that redirect to an external app or checkout navigate via fetch so form-action 'self' stays strict.
 document.addEventListener("submit", async (event) => {
+  const redirectForm = event.target.closest("form[data-redirect]");
+  if (redirectForm) {
+    event.preventDefault();
+    const submitter = event.submitter;
+    const data = new FormData(redirectForm);
+    if (submitter?.name) data.set(submitter.name, submitter.value);
+    if (submitter) submitter.disabled = true;
+    const showError = (text) => {
+      let notice = redirectForm.parentElement?.querySelector("[data-redirect-error]");
+      if (!notice) {
+        notice = document.createElement("p");
+        notice.className = "notice";
+        notice.dataset.tone = "error";
+        notice.dataset.redirectError = "1";
+        notice.setAttribute("role", "alert");
+        redirectForm.before(notice);
+      }
+      notice.textContent = text;
+    };
+    try {
+      const response = await fetch(redirectForm.action, {
+        method: "POST",
+        headers: { accept: "application/json" },
+        body: new URLSearchParams(data),
+      });
+      const body = await response.json().catch(() => null);
+      if (body?.url) return void location.assign(body.url);
+      showError(body?.error || "Something went wrong. Reload the page and try again.");
+    } catch {
+      showError("Couldn't reach the server. Check your connection and try again.");
+    }
+    if (submitter) submitter.disabled = false;
+    return;
+  }
+
+  // Votes without a page load. The form still works on its own.
   const form = event.target.closest(".vote");
   if (!form) return;
   event.preventDefault();

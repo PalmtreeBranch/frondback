@@ -1,4 +1,4 @@
-import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 import type { Server } from "./config.ts";
 
 export type Mail = { to: string; subject: string; text: string; link?: { label: string; url: string } };
@@ -15,6 +15,33 @@ function html(mail: Mail) {
     ? `<p style="margin:24px 0"><a href="${escape(mail.link.url)}" style="display:inline-block;padding:14px 22px;border-radius:14px;background:#0B0D0C;color:#FAFAFA;font-size:15px;font-weight:500;text-decoration:none">${escape(mail.link.label)}</a></p>`
     : "";
   return `<!doctype html><html lang="en"><body style="margin:0;padding:32px 20px;background:#FCFCFC;color:#0B0D0C;font-family:Inter,Arial,sans-serif"><div style="max-width:520px;margin:0 auto">${paragraphs}${button}</div></body></html>`;
+}
+
+const transports = new Map<string, Transporter>();
+
+function smtpTransport(url: string): Transporter {
+  const cached = transports.get(url);
+  if (cached) return cached;
+  if (transports.size >= 10) {
+    const oldest = transports.keys().next().value!;
+    transports.get(oldest)?.close?.();
+    transports.delete(oldest);
+  }
+  const transport = nodemailer.createTransport({
+    pool: true,
+    url,
+    maxConnections: 3,
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+  transports.set(url, transport);
+  return transport;
+}
+
+export function closeMail() {
+  for (const transport of transports.values()) transport.close?.();
+  transports.clear();
 }
 
 /** Returns false when no sender is configured or the sender refused. Never throws. */
@@ -36,9 +63,13 @@ export async function sendMail(config: Server, mail: Mail): Promise<boolean> {
       });
       if (!response.ok) throw new Error(`Resend answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
     } else {
-      await nodemailer
-        .createTransport(config.email.smtpUrl!)
-        .sendMail({ from: config.email.from, to: mail.to, subject, text, html: html(mail) });
+      await smtpTransport(config.email.smtpUrl!).sendMail({
+        from: config.email.from,
+        to: mail.to,
+        subject,
+        text,
+        html: html(mail),
+      });
     }
     return true;
   } catch (error) {

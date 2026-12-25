@@ -77,13 +77,26 @@ export function basics(app: Hono<Env>, server: Server) {
 /** Browsers send Origin on every form post, so this stops other sites from posting as you. */
 export function sameOriginPosts(app: Hono<Env>, origin: string, refuse: (c: Ctx) => Response | Promise<Response>) {
   app.use(async (c, next) => {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.header("origin") !== origin) return refuse(c);
+    if (
+      c.req.method !== "GET" &&
+      c.req.method !== "HEAD" &&
+      !c.req.path.startsWith("/api/") &&
+      !c.req.path.startsWith("/.well-known/") &&
+      c.req.header("origin") !== origin
+    ) {
+      return refuse(c);
+    }
     await next();
   });
 }
 
 /** One IPv6 customer usually holds a whole /64, so count that as one visitor. */
-export function network(ip = "unknown") {
+export function network(raw = "unknown") {
+  const ip = raw
+    .trim()
+    .replace(/^\[([^\]]+)\](?::\d{1,5})?$/, "$1")
+    .replace(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3}(?::\d{1,5})?)$/i, "$1")
+    .replace(/^(\d{1,3}(?:\.\d{1,3}){3}):\d{1,5}$/, "$1");
   if (!ip.includes(":") || ip.includes(".")) return ip;
   const [head = "", tail] = ip.split("::");
   const left = head.split(":").filter(Boolean);

@@ -3,7 +3,15 @@ import type { Config } from "../config.ts";
 import type { Kind, Status } from "../store.ts";
 
 export type Viewer = { personId: string; email: string; owner: boolean } | null;
-export type Page = { config: Config; viewer: Viewer; assetVersion: string };
+export type Page = { config: Config; viewer: Viewer; assetVersion: string; hideBranding?: boolean; legalBaseUrl?: string };
+
+export const LegalLinks = ({ baseUrl }: { baseUrl: string }) => (
+  <span class="meta">
+    <a href={`${baseUrl}/terms`}>Terms</a>
+    <a href={`${baseUrl}/privacy`}>Privacy</a>
+    <a href={`${baseUrl}/dpa`}>DPA</a>
+  </span>
+);
 
 /** What people paste into their coding agent. The README and the docs show the same line. */
 export const SELF_HOST = "Set up Frondback for this product. Read https://raw.githubusercontent.com/PalmtreeBranch/frondback/main/SETUP.md and follow it.";
@@ -136,8 +144,9 @@ export function Layout({
   indexable?: boolean;
   scripts?: Child;
 }>) {
-  const { config, viewer, assetVersion } = page;
+  const { config, viewer, assetVersion, hideBranding, legalBaseUrl } = page;
   const current = (name: string) => (section === name ? "page" : undefined);
+  const mainSite = config.siteOrigins.find((site) => !site.includes("*"));
   return (
     <Shell
       {...rest}
@@ -169,10 +178,15 @@ export function Layout({
       }
       foot={
         <>
-          <span>
-            Runs on <a href={config.sourceUrl}>Frondback</a>, free and open source
-          </span>
-          {config.siteOrigins[0] ? <a href={config.siteOrigins[0]}>Back to {config.name}</a> : null}
+          {hideBranding ? (
+            <span></span>
+          ) : (
+            <span>
+              Runs on <a href={config.sourceUrl}>Frondback</a>, free and open source
+            </span>
+          )}
+          {!hideBranding && legalBaseUrl ? <LegalLinks baseUrl={legalBaseUrl} /> : null}
+          {mainSite ? <a href={mainSite}>Back to {config.name}</a> : null}
         </>
       }
     >

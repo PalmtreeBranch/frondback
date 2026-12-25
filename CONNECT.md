@@ -57,6 +57,8 @@ Only on the pages where you place it, using the framework's own way to add a scr
 | `data-kind` | `bug`, `idea` or `comment` opens straight to that form |
 | `data-theme` | `light` or `dark`, if the product doesn't follow the device's setting |
 | `data-identity-url` | An address on the product that returns the signed-in user, see step 5 |
+| `data-api` | Optional first-party proxy prefix (such as `/feedback`) for `/api/feedback` and `/widget-screenshot.js` |
+| `data-exclude-paths` | Comma-separated paths (such as `/admin,/checkout`) where the widget and error watcher stay off during SPA navigation |
 | `data-ask-on-error` | Offers a report after an error nobody caught, once a day at most |
 | `data-version` | The product's release or commit, sent with bugs and comments |
 
@@ -172,7 +174,7 @@ Read the user from the session on the server, never from the request. Only inclu
 
 ## 6. Policies
 
-**Content-Security-Policy.** If the product has one, allow https://feedback.example.com in `script-src` and `connect-src`, and `data:` in `img-src`.
+**Content-Security-Policy.** If the product has one, allow https://feedback.example.com in `script-src` and `connect-src` (or `'self'` when proxied with `data-api`), `data:` and `blob:` in `img-src`, and `blob:` in `worker-src`.
 
 **Privacy policy.** Tell the user what is stored so they can mention it: what the person writes, their email if they give it, and for bug reports the page address, browser, recent console errors, any `details` you added and an optional screenshot. Comments send the same, without the errors and the screenshot.
 
