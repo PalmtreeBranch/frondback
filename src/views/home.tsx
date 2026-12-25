@@ -1,11 +1,11 @@
 import type { PropsWithChildren } from "hono/jsx";
 import type { Server } from "../config.ts";
 import { assetVersion } from "../http.ts";
-import { Notice, SELF_HOST, Shell } from "./shared.tsx";
+import { LegalLinks, Notice, SELF_HOST, Shell } from "./shared.tsx";
 
 export type StartForm = { name: string; site: string; email: string };
 
-const Frame = ({ server, title, description, indexable, children }: PropsWithChildren<{ server: Server; title: string; description?: string; indexable?: boolean }>) => (
+export const Frame = ({ server, title, description, indexable, children }: PropsWithChildren<{ server: Server; title: string; description?: string; indexable?: boolean }>) => (
   <Shell
     title={title}
     description={description}
@@ -20,9 +20,12 @@ const Frame = ({ server, title, description, indexable, children }: PropsWithChi
       </>
     }
     foot={
-      <span>
-        Free and open source under AGPL. <a href={server.sourceUrl}>See the code</a>
-      </span>
+      <>
+        <span>
+          Free and open source under AGPL. <a href={server.sourceUrl}>See the code</a>
+        </span>
+        {server.hosted && server.operator ? <LegalLinks baseUrl={server.url} /> : null}
+      </>
     }
   >
     {children}

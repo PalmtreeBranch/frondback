@@ -56,6 +56,9 @@ export type Project = {
   plan: string;
   entitlements: Partial<Entitlements> | null;
   webhook_url: string | null;
+  stripe_customer_id: string | null;
+  stripe_subscription_id: string | null;
+  billing_status: string;
   confirmed_at: Date | null;
   suspended_at: Date | null;
   updated_at: Date;
@@ -217,6 +220,43 @@ export class Projects {
   async getWebhook(id: string): Promise<string | null> {
     const [row] = await this.sql<{ webhook_url: string | null }[]>`select webhook_url from frondback.projects where id = ${id}`;
     return row?.webhook_url ?? null;
+  }
+
+  async byId(id: string): Promise<Project | null> {
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return null;
+    const [project] = await this.sql<Project[]>`select * from frondback.projects where id = ${id}::uuid and suspended_at is null`;
+    return project ?? null;
+  }
+
+  async byStripeCustomer(customerId: string): Promise<Project | null> {
+    const [project] = await this.sql<Project[]>`
+      select * from frondback.projects where stripe_customer_id = ${customerId} and suspended_at is null order by created_at limit 1`;
+    return project ?? null;
+  }
+
+  async byStripeSubscription(subscriptionId: string): Promise<Project | null> {
+    const [project] = await this.sql<Project[]>`
+      select * from frondback.projects where stripe_subscription_id = ${subscriptionId} and suspended_at is null order by created_at limit 1`;
+    return project ?? null;
+  }
+
+  async updateBilling(
+    id: string,
+    input: {
+      plan?: string;
+      billingStatus?: string;
+      stripeCustomerId?: string | null;
+      stripeSubscriptionId?: string | null;
+    },
+  ) {
+    await this.sql`
+      update frondback.projects set
+        plan = ${input.plan === undefined ? this.sql`plan` : input.plan},
+        billing_status = ${input.billingStatus === undefined ? this.sql`billing_status` : input.billingStatus},
+        stripe_customer_id = ${input.stripeCustomerId === undefined ? this.sql`stripe_customer_id` : input.stripeCustomerId},
+        stripe_subscription_id = ${input.stripeSubscriptionId === undefined ? this.sql`stripe_subscription_id` : input.stripeSubscriptionId},
+        updated_at = clock_timestamp()
+      where id = ${id}`;
   }
 
   async newKeys(id: string) {

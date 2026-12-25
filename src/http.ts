@@ -77,7 +77,15 @@ export function basics(app: Hono<Env>, server: Server) {
 /** Browsers send Origin on every form post, so this stops other sites from posting as you. */
 export function sameOriginPosts(app: Hono<Env>, origin: string, refuse: (c: Ctx) => Response | Promise<Response>) {
   app.use(async (c, next) => {
-    if (c.req.method !== "GET" && c.req.method !== "HEAD" && c.req.header("origin") !== origin) return refuse(c);
+    if (
+      c.req.method !== "GET" &&
+      c.req.method !== "HEAD" &&
+      !c.req.path.startsWith("/api/") &&
+      !c.req.path.startsWith("/.well-known/") &&
+      c.req.header("origin") !== origin
+    ) {
+      return refuse(c);
+    }
     await next();
   });
 }

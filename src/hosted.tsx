@@ -1,10 +1,18 @@
 import { Hono } from "hono";
 import { createApp } from "./app.tsx";
+import {
+  createBillingPortalSession,
+  createCheckoutSession,
+  handleStripeWebhookEvent,
+  StripeWebhookError,
+  verifyStripeSignature,
+} from "./billing.ts";
 import type { Server } from "./config.ts";
 import { normalizeEmail, pseudonym } from "./crypto.ts";
 import type { Sql } from "./db.ts";
 import { sendMail } from "./email.ts";
 import { basics, form, network, render, sameOriginPosts, type Ctx, type Env } from "./http.ts";
+import { mountLegalPages } from "./legal.tsx";
 import {
   cleanName,
   projectConfig,
@@ -47,6 +55,23 @@ export function createHosted(server: Server, sql: Sql, options: HostedOptions = 
       entitlements,
       customDomain: project.custom_domain,
       mainHost,
+      legalBaseUrl: server.operator ? server.url : undefined,
+      billing: server.billing
+        ? {
+            plan: project.plan || "free",
+            status: project.billing_status || "none",
+            hasCustomer: Boolean(project.stripe_customer_id),
+            hasTeam: Boolean(server.billing.teamPriceId),
+            checkout: (plan, ownerEmail, returnOrigin) =>
+              createCheckoutSession(server.billing!, { project, plan, ownerEmail, returnOrigin }),
+            portal: async (returnOrigin) => {
+              const latest = await projects.byId(project.id);
+              const customerId = latest?.stripe_customer_id ?? project.stripe_customer_id;
+              if (!customerId) throw new InvalidInput("No billing account exists for this project yet.");
+              return createBillingPortalSession(server.billing!, { customerId, returnOrigin });
+            },
+          }
+        : undefined,
       save: (input) => projects.update(project.id, input),
       setWebhook: (url) => projects.setWebhook(project.id, url),
       newKeys: () => projects.newKeys(project.id),
@@ -102,7 +127,7 @@ function createHome(server: Server, sql: Sql, projects: Projects) {
     render(c, <HomeMessage server={server} title="Nothing here" body="There is no Frondback at this address." action={{ href: server.url, label: "Go to Frondback" }} />, 404);
 
   basics(app, server);
-  app.notFound((c) => missing(c));
+  app.notFound((c) => (c.req.path.startsWith("/api/") ? c.json({ error: "Not found" }, 404) : missing(c)));
   app.get("/health", async (c) => {
     c.header("Cache-Control", "no-store");
     try {
@@ -113,11 +138,30 @@ function createHome(server: Server, sql: Sql, projects: Projects) {
     }
     return c.json({ ok: true, database: true, email: Boolean(server.email), hosted: true });
   });
+
+  if (server.billing) {
+    const billing = server.billing;
+    app.post("/api/stripe/webhook", async (c) => {
+      c.header("Cache-Control", "no-store");
+      const rawBody = await c.req.text();
+      let event;
+      try {
+        event = verifyStripeSignature(rawBody, c.req.header("stripe-signature"), billing.webhookSecret);
+      } catch (error) {
+        if (error instanceof StripeWebhookError) return c.json({ error: error.message }, 400);
+        throw error;
+      }
+      await handleStripeWebhookEvent(projects, billing, event);
+      return c.json({ received: true });
+    });
+  }
+
   sameOriginPosts(app, new URL(server.url).origin, (c) =>
     render(c, <HomeMessage server={server} title="That didn't work" body="The form was sent from another address. Open the page again and retry." />, 403),
   );
 
   app.get("/", (c) => render(c, <HomePage server={server} form={empty} />));
+  mountLegalPages(app, server);
 
   app.post("/start", async (c) => {
     const get = await form(c);

@@ -23,7 +23,7 @@ import { KINDS, STATUSES, type Item, type Kind, type Person, type Proposal, type
 import { cleanLabels, InvalidInput, parseSubmission } from "./submission.ts";
 import { BoardPage, IdeaPage, LinkPage, MessagePage, NewIdeaPage, SignInPage, type IdeaForm } from "./views/board.tsx";
 import { InboxPage, ItemPage, type InboxView } from "./views/inbox.tsx";
-import { OAuthConsentPage, SettingsPage, type ProjectForm } from "./views/settings.tsx";
+import { OAuthConsentPage, SettingsPage, type BillingView, type ProjectForm } from "./views/settings.tsx";
 import { kindLabel, type Page, type Viewer } from "./views/shared.tsx";
 import { cleanWebhookInput, dispatchWebhook, signWebhook, webhookSecret, type WebhookEvent } from "./webhooks.ts";
 
@@ -40,11 +40,18 @@ type ConsentCsrf = {
   exp: number;
 };
 
+export type AccountBilling = BillingView & {
+  checkout(plan: "pro" | "team", ownerEmail: string, returnOrigin: string): Promise<string>;
+  portal(returnOrigin: string): Promise<string>;
+};
+
 /** What an owner can change on the hosted version. A self-hosted install is set up in its environment. */
 export type Account = {
   entitlements?: Entitlements;
   customDomain?: string | null;
   mainHost?: string;
+  legalBaseUrl?: string;
+  billing?: AccountBilling;
   save(input: { name: string; siteOrigins: string[]; ownerEmails: string[]; customDomain?: string | null }): Promise<void>;
   setWebhook?(url: string | null): Promise<void>;
   newKeys(): Promise<void>;
@@ -74,6 +81,7 @@ const NOTICES: Record<string, string> = {
   keys: "New keys made. The old ones no longer work.",
   webhook: "Webhook saved.",
   revoked: "App disconnected.",
+  billing: "Subscription updated.",
 };
 
 /** Neutralizes spreadsheet formula prefixes (=, +, -, @, tab, CR) and quotes CSV cells safely. */
@@ -114,6 +122,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
     viewer: viewerOf(c),
     assetVersion,
     hideBranding: Boolean(account?.entitlements?.hideBranding),
+    legalBaseUrl: account?.legalBaseUrl,
   });
   const message = (c: Ctx, status: HttpStatus, title: string, body: string, action?: { href: string; label: string }) =>
     render(c, <MessagePage page={pageOf(c)} title={title} body={body} action={action} />, status);
@@ -590,6 +599,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
         webhookUrl={currentWebhook}
         webhookSigningSecret={allowWebhooks ? webhookSecret(config) : undefined}
         connectedApps={connectedApps}
+        billing={account?.billing}
         notice={noticeOf(c)}
         {...extra}
       />,
@@ -603,6 +613,34 @@ export function createApp(config: Config, store: Store, account?: Account) {
     await revokeConnectedApp(store, c.req.param("id"));
     return c.redirect("/settings?notice=revoked", 303);
   });
+  if (account?.billing) {
+    const billing = account.billing;
+    app.get("/settings/billing", (c) => settings(c));
+    app.post("/settings/billing/checkout", async (c) => {
+      const get = await form(c);
+      const requested = get("plan") === "team" && billing.hasTeam ? "team" : "pro";
+      try {
+        const url = await billing.checkout(requested, viewerOf(c)!.email, origin);
+        if (c.req.header("accept")?.includes("application/json")) return c.json({ url });
+        return c.redirect(url, 303);
+      } catch (error) {
+        if (error instanceof InvalidInput) return settings(c, { error: error.message }, 400);
+        console.error("Stripe checkout failed:", error);
+        return settings(c, { error: "We couldn't start checkout right now. Try again in a moment." }, 503);
+      }
+    });
+    app.post("/settings/billing/portal", async (c) => {
+      try {
+        const url = await billing.portal(origin);
+        if (c.req.header("accept")?.includes("application/json")) return c.json({ url });
+        return c.redirect(url, 303);
+      } catch (error) {
+        if (error instanceof InvalidInput) return settings(c, { error: error.message }, 400);
+        console.error("Stripe billing portal failed:", error);
+        return settings(c, { error: "We couldn't open the billing portal right now. Try again in a moment." }, 503);
+      }
+    });
+  }
   if (config.identityKey || config.agentKey) {
     app.post("/settings/code", async (c) => settings(c, { code: await store.createLink({ purpose: "connect", email: viewerOf(c)!.email, minutes: 60 }) }));
   }

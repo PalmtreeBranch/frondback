@@ -39,11 +39,12 @@ Both are derived automatically from `FRONDBACK_SECRET` if left out, or generated
 | `FRONDBACK_WEBHOOK_URL` | Optional default `https://` endpoint for signed `item.created`, `item.status_changed` and `item.proposal_created` events (can also be set in `/settings`) |
 | `FRONDBACK_WEBHOOK_SECRET` | Custom HMAC signing secret for `X-Frondback-Signature` (derived from `FRONDBACK_SECRET` if left out) |
 | `DATABASE_POOLER` | Auto-detected for Supabase (`:6543`, `*.pooler.supabase.com`) and PgBouncer. Set to `1` to force transaction-pooler mode or `0` to enable prepared statements |
+| `DATABASE_POOL_SIZE` | Optional connection pool cap per process (defaults to `3` on Vercel with a pooler, `1` on Vercel direct, `5` elsewhere) |
 | `FRONDBACK_TRUST_PROXY` | Set to `1` (or `TRUSTED_PROXY_HOPS=2` behind Cloudflare + Nginx) when a reverse proxy sets `x-forwarded-for`. Leave out on Vercel |
 | `FRONDBACK_LISTEN` | The network address to listen on, such as `127.0.0.1`. All of them if left out |
 | `FRONDBACK_SOURCE_URL` | Where your changed source code is, if you changed Frondback and let others use it |
-| `FRONDBACK_HOSTED` | Set to `1` to let many products share one install. See [the end of SETUP.md](../SETUP.md#hosting-it-for-others) |
+| `FRONDBACK_HOSTED` | Set to `1` to let many products share one install. See [Host as a SaaS](hosting-saas.md) and [the end of SETUP.md](../SETUP.md#hosting-it-for-others) |
 
 ## Several products
 
-One install serves one product. Run another install for the next one, or enable `FRONDBACK_HOSTED=1`. They can share a Postgres server if each has its own database.
+One install serves one product. Run another install for the next one, or enable `FRONDBACK_HOSTED=1`. See [Host as a SaaS](hosting-saas.md) for running Frondback Cloud with Supabase Storage, Stripe subscriptions and legal pages.

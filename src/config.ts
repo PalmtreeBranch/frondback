@@ -4,6 +4,25 @@ import { join } from "node:path";
 import { deriveKey } from "./crypto.ts";
 import { ONLY_PROJECT } from "./store.ts";
 
+import type { SupabaseStorageOptions } from "./screenshot-store.ts";
+
+export type BillingConfig = {
+  secretKey: string;
+  webhookSecret: string;
+  proPriceId: string;
+  teamPriceId: string | null;
+  managedTax: boolean;
+};
+
+export type OperatorConfig = {
+  name: string;
+  email: string;
+  address: string | null;
+  country: string | null;
+  orgNumber: string | null;
+  dataRegion: string | null;
+};
+
 /** What the server itself needs. */
 export type Server = {
   databaseUrl: string;
@@ -21,6 +40,12 @@ export type Server = {
   hosted: boolean;
   /** Optional default outbound webhook URL configured via environment. */
   webhookUrl?: string | null;
+  /** Optional Supabase Storage configuration for screenshot blobs. */
+  storage?: SupabaseStorageOptions | null;
+  /** Optional Stripe subscription billing configuration (hosted mode only). */
+  billing?: BillingConfig | null;
+  /** Optional operator legal disclosures for /terms, /privacy, and /dpa (hosted mode only). */
+  operator?: OperatorConfig | null;
 };
 
 /** What one product's board, inbox and widget need. */
@@ -129,6 +154,44 @@ export function parseWebhookUrl(value: string | undefined): string | null {
   return url.href;
 }
 
+export function readStorageConfig(env: Env): SupabaseStorageOptions | null {
+  const supabaseUrl = env.SUPABASE_URL?.trim();
+  const serviceRoleKey = env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+  const bucket = env.FRONDBACK_STORAGE_BUCKET?.trim();
+  if (!supabaseUrl || !serviceRoleKey || !bucket) return null;
+  return { supabaseUrl: origin(supabaseUrl, "SUPABASE_URL"), serviceRoleKey, bucket };
+}
+
+export function readBillingConfig(env: Env, hosted: boolean): BillingConfig | null {
+  if (!hosted) return null;
+  const secretKey = env.STRIPE_SECRET_KEY?.trim();
+  const webhookSecret = env.STRIPE_WEBHOOK_SECRET?.trim();
+  const proPriceId = env.STRIPE_PRO_PRICE_ID?.trim();
+  if (!secretKey || !webhookSecret || !proPriceId) return null;
+  return {
+    secretKey,
+    webhookSecret,
+    proPriceId,
+    teamPriceId: env.STRIPE_TEAM_PRICE_ID?.trim() || null,
+    managedTax: env.STRIPE_MANAGED_TAX === "1" || env.STRIPE_MANAGED_TAX?.toLowerCase() === "true",
+  };
+}
+
+export function readOperatorConfig(env: Env, hosted: boolean): OperatorConfig | null {
+  if (!hosted) return null;
+  const name = env.OPERATOR_NAME?.trim();
+  const email = env.OPERATOR_EMAIL?.trim();
+  if (!name || !email) return null;
+  return {
+    name,
+    email,
+    address: env.OPERATOR_ADDRESS?.trim() || null,
+    country: env.OPERATOR_COUNTRY?.trim() || null,
+    orgNumber: env.OPERATOR_ORG_NUMBER?.trim() || null,
+    dataRegion: env.DATA_REGION?.trim() || null,
+  };
+}
+
 export function readConfig(env: Env = process.env): Config | Server {
   const databaseUrl = (env.DATABASE_URL ?? env.POSTGRES_URL)?.trim();
   if (!databaseUrl) throw new Error("DATABASE_URL is missing. Any Postgres connection string works.");
@@ -142,6 +205,7 @@ export function readConfig(env: Env = process.env): Config | Server {
 
   const trustProxyHops = parseProxyHops(env);
   const webhookUrl = parseWebhookUrl(env.FRONDBACK_WEBHOOK_URL);
+  const hosted = env.FRONDBACK_HOSTED === "1";
   const server: Server = {
     databaseUrl,
     url: origin(env.FRONDBACK_URL, "FRONDBACK_URL"),
@@ -151,8 +215,11 @@ export function readConfig(env: Env = process.env): Config | Server {
     trustProxyHops,
     sourceUrl: env.FRONDBACK_SOURCE_URL?.trim() || "https://github.com/PalmtreeBranch/frondback",
     production: env.NODE_ENV === "production" || Boolean(env.VERCEL),
-    hosted: env.FRONDBACK_HOSTED === "1",
+    hosted,
     webhookUrl,
+    storage: readStorageConfig(env),
+    billing: readBillingConfig(env, hosted),
+    operator: readOperatorConfig(env, hosted),
   };
   // Projects are created on the site and kept in the database.
   if (server.hosted) return server;

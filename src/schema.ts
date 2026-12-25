@@ -178,4 +178,15 @@ export const migrations: string[] = [
   alter table frondback.oauth_clients enable row level security;
   alter table frondback.oauth_grants enable row level security;
   `,
+  `
+  -- Stripe subscription metadata for hosted cloud mode (unused on self-hosted installs).
+  alter table frondback.projects
+    add column if not exists stripe_customer_id text,
+    add column if not exists stripe_subscription_id text,
+    add column if not exists billing_status text not null default 'none';
+  create index if not exists projects_stripe_customer
+    on frondback.projects (stripe_customer_id) where stripe_customer_id is not null;
+  create index if not exists projects_stripe_subscription
+    on frondback.projects (stripe_subscription_id) where stripe_subscription_id is not null;
+  `,
 ];

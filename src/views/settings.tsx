@@ -84,6 +84,13 @@ export function OAuthConsentPage({
   );
 }
 
+export type BillingView = {
+  plan: string;
+  status: string;
+  hasCustomer: boolean;
+  hasTeam: boolean;
+};
+
 export function SettingsPage({
   page,
   hosted,
@@ -95,6 +102,7 @@ export function SettingsPage({
   webhookSigningSecret,
   allowWebhooks = true,
   connectedApps = [],
+  billing,
   notice,
   error,
 }: {
@@ -108,6 +116,7 @@ export function SettingsPage({
   webhookSigningSecret?: string;
   allowWebhooks?: boolean;
   connectedApps?: ConnectedApp[];
+  billing?: BillingView;
   notice?: string;
   error?: string;
 }) {
@@ -323,6 +332,44 @@ export function SettingsPage({
             ) : null}
           </div>
         </section>
+
+        {billing ? (
+          <section aria-labelledby="billing">
+            <h2 id="billing">Plan &amp; billing</h2>
+            <p>
+              Current plan: <strong>{billing.plan === "team" ? "Team" : billing.plan === "pro" ? "Pro" : "Free"}</strong>
+              {billing.status && billing.status !== "none" ? ` (${billing.status.replace(/_/g, " ")})` : ""}.
+              {billing.plan === "free"
+                ? " Upgrade to unlock custom domains, white-label boards and higher monthly volume."
+                : " Custom domains and white-label boards are active."}
+            </p>
+            <div class="actions">
+              {billing.plan === "free" ? (
+                <form method="post" action="/settings/billing/checkout" data-redirect="1">
+                  <input type="hidden" name="plan" value="pro" />
+                  <button class="button" type="submit">
+                    Upgrade to Pro
+                  </button>
+                </form>
+              ) : null}
+              {billing.hasTeam && billing.plan !== "team" ? (
+                <form method="post" action="/settings/billing/checkout" data-redirect="1">
+                  <input type="hidden" name="plan" value="team" />
+                  <button class="button secondary" type="submit">
+                    Upgrade to Team
+                  </button>
+                </form>
+              ) : null}
+              {billing.hasCustomer ? (
+                <form method="post" action="/settings/billing/portal" data-redirect="1">
+                  <button class="button secondary" type="submit">
+                    Manage subscription
+                  </button>
+                </form>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
 
         {hosted ? (
           <section aria-labelledby="project">

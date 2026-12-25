@@ -1,20 +1,38 @@
 import { createApp, signWebhook, webhookSecret, type Account } from "./app.tsx";
-import { readConfig, type Config, type Server } from "./config.ts";
+import { signStripeWebhook, StripeWebhookError, verifyStripeSignature } from "./billing.ts";
+import { readBillingConfig, readConfig, readOperatorConfig, readStorageConfig, type BillingConfig, type Config, type OperatorConfig, type Server } from "./config.ts";
 import { connect, isPoolerUrl, migrate, parseDatabaseConfig } from "./db.ts";
 import { closeMail } from "./email.ts";
 import { createHosted, type HostedOptions } from "./hosted.tsx";
 import type { Entitlements, Project } from "./projects.ts";
+import { SupabaseScreenshotStore, type SupabaseStorageOptions } from "./screenshot-store.ts";
 import { PostgresScreenshotStore, Store, type ScreenshotStore } from "./store.ts";
 
-export { isPoolerUrl, parseDatabaseConfig, PostgresScreenshotStore, readConfig, signWebhook, Store, webhookSecret };
-export type { Account, Config, Entitlements, HostedOptions, Project, ScreenshotStore, Server };
+export {
+  isPoolerUrl,
+  parseDatabaseConfig,
+  PostgresScreenshotStore,
+  readBillingConfig,
+  readConfig,
+  readOperatorConfig,
+  readStorageConfig,
+  signStripeWebhook,
+  signWebhook,
+  Store,
+  StripeWebhookError,
+  SupabaseScreenshotStore,
+  verifyStripeSignature,
+  webhookSecret,
+};
+export type { Account, BillingConfig, Config, Entitlements, HostedOptions, OperatorConfig, Project, ScreenshotStore, Server, SupabaseStorageOptions };
 
 /** The whole app as one fetch handler. The database is prepared on the first request. */
 export function create(config: Config | Server = readConfig(), options: HostedOptions = {}) {
   const sql = connect(config.databaseUrl);
+  const screenshots = options.screenshots ?? (config.storage ? new SupabaseScreenshotStore(config.storage) : undefined);
   const app = config.hosted
-    ? createHosted(config, sql, options)
-    : createApp(config as Config, new Store(sql, undefined, options.screenshots));
+    ? createHosted(config, sql, { ...options, screenshots })
+    : createApp(config as Config, new Store(sql, undefined, screenshots));
   let ready: Promise<void> | null = null;
   const prepare = () =>
     (ready ??= migrate(sql).catch((error) => {
