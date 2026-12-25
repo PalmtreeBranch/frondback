@@ -10,12 +10,15 @@ import { normalizeEmail, pseudonym, seal, unseal, verifyIdentity } from "./crypt
 import { sendMail, type Mail } from "./email.ts";
 import { asset, assetVersion, basics, form, network, render, sameOriginPosts, SHORT, type Ctx, type Env, type Status as HttpStatus } from "./http.ts";
 import { cleanCustomDomain, cleanName, DEFAULT_HOSTED_ENTITLEMENTS, siteOrigins, type Entitlements } from "./projects.ts";
-import { KINDS, STATUSES, type Item, type Kind, type Person, type Status, type Store } from "./store.ts";
+import { KINDS, STATUSES, type Item, type Kind, type Person, type Proposal, type Status, type Store } from "./store.ts";
 import { cleanLabels, InvalidInput, parseSubmission } from "./submission.ts";
 import { BoardPage, IdeaPage, LinkPage, MessagePage, NewIdeaPage, SignInPage, type IdeaForm } from "./views/board.tsx";
-import { InboxPage, ItemPage } from "./views/inbox.tsx";
+import { InboxPage, ItemPage, type InboxView } from "./views/inbox.tsx";
 import { SettingsPage, type ProjectForm } from "./views/settings.tsx";
 import { kindLabel, type Page, type Viewer } from "./views/shared.tsx";
+import { cleanWebhookInput, dispatchWebhook, signWebhook, webhookSecret, type WebhookEvent } from "./webhooks.ts";
+
+export { signWebhook, webhookSecret };
 
 type Session = { personId: string; email: string; exp: number };
 
@@ -25,6 +28,7 @@ export type Account = {
   customDomain?: string | null;
   mainHost?: string;
   save(input: { name: string; siteOrigins: string[]; ownerEmails: string[]; customDomain?: string | null }): Promise<void>;
+  setWebhook?(url: string | null): Promise<void>;
   newKeys(): Promise<void>;
   confirm(): Promise<void>;
   delete(): Promise<void>;
@@ -32,6 +36,7 @@ export type Account = {
 
 const SESSION_DAYS = 30;
 const PAGE_SIZE = 30;
+const EXPORT_LIMIT = 5000;
 
 const NOTICES: Record<string, string> = {
   posted: "Your idea is on the board.",
@@ -49,7 +54,15 @@ const NOTICES: Record<string, string> = {
   welcome: "Your project is ready. Add it to your product below.",
   saved: "Saved.",
   keys: "New keys made. The old ones no longer work.",
+  webhook: "Webhook saved.",
 };
+
+/** Neutralizes spreadsheet formula prefixes (=, +, -, @, tab, CR) and quotes CSV cells safely. */
+function csvCell(value: string | number | boolean | null | undefined): string {
+  const raw = value == null ? "" : String(value);
+  const safe = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
 
 /** Only paths on this site, so a crafted link can't send people elsewhere. */
 function localPath(value: unknown, fallback = "/"): string {
@@ -67,6 +80,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
   const secure = config.url.startsWith("https://");
   const cookieName = secure ? "__Host-frondback" : "frondback";
   const entitlements = account?.entitlements ?? DEFAULT_HOSTED_ENTITLEMENTS;
+  const allowWebhooks = !account || entitlements.allowWebhooks;
 
   // Request helpers
 
@@ -104,6 +118,18 @@ export function createApp(config: Config, store: Store, account?: Account) {
     const cap = pool === "owner" ? entitlements.ownerMailPerDay : entitlements.visitorMailPerDay;
     const allowed = !account || (await store.allow(pool === "owner" ? "mail:owner" : "mail", cap, 24 * 60));
     return allowed && sendMail(config, input);
+  };
+
+  const activeWebhookUrl = async () => {
+    if (!allowWebhooks) return null;
+    return (await store.webhookUrl()) ?? config.webhookUrl ?? null;
+  };
+
+  const emitWebhook = async (event: WebhookEvent, numberOrItem: number | Item, extra: { previousStatus?: Status; proposal?: Proposal } = {}) => {
+    const url = await activeWebhookUrl();
+    if (!url) return;
+    const item = typeof numberOrItem === "number" ? await store.item(numberOrItem) : numberOrItem;
+    if (item) await dispatchWebhook(config, url, event, item, extra);
   };
 
   /** Mail that a visitor can trigger to an address they typed, with separate pools so visitor spam cannot lock owners out. */
@@ -266,11 +292,16 @@ export function createApp(config: Config, store: Store, account?: Account) {
       }
       return c.json({ number: item.number, state: "confirm_email" }, 201);
     }
-    await notifyOwners({ ...submission, number: item.number });
+    await Promise.all([notifyOwners({ ...submission, number: item.number }), emitWebhook("item.created", item.number)]);
     return c.json({ number: item.number, state: "received", ...(isIdea ? { url: `${config.url}/ideas/${item.number}` } : {}) }, 201);
   });
 
-  if (config.agentKey) app.route("/api/agent", agentApi(config, store));
+  if (config.agentKey) {
+    app.route(
+      "/api/agent",
+      agentApi(config, store, (item, proposal) => emitWebhook("item.proposal_created", item, { proposal })),
+    );
+  }
 
   /** Swaps a one-time setup code for the keys, as lines for an env file, so they never pass through a chat. */
   app.post("/api/connect", async (c) => {
@@ -352,7 +383,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       screenshot: null,
     });
     if (page.viewer) {
-      await notifyOwners({ ...submission, number: item.number });
+      await Promise.all([notifyOwners({ ...submission, number: item.number }), emitWebhook("item.created", item.number)]);
       return c.redirect(`/ideas/${item.number}?notice=posted`, 303);
     }
     if (!(await sendLink(c, { purpose: "publish", email: person.email!, itemId: item.id }))) {
@@ -425,7 +456,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
       const number = await store.publishIdea(link.item_id, person.id);
       if (!number) return notFound(c);
       const item = await store.item(number);
-      if (item) await notifyOwners(item);
+      if (item) await Promise.all([notifyOwners(item), emitWebhook("item.created", item)]);
       return c.redirect(`/ideas/${number}?notice=posted`, 303);
     }
     const owner = config.ownerEmails.includes(link.email);
@@ -447,24 +478,44 @@ export function createApp(config: Config, store: Store, account?: Account) {
     await next();
   };
 
-  const settings = (c: Ctx, extra: { code?: string; form?: ProjectForm; error?: string } = {}, status: HttpStatus = 200) =>
-    render(
+  const settings = async (c: Ctx, extra: { code?: string; form?: ProjectForm; webhookUrl?: string | null; error?: string } = {}, status: HttpStatus = 200) => {
+    const currentWebhook = extra.webhookUrl !== undefined ? extra.webhookUrl : await activeWebhookUrl();
+    return render(
       c,
       <SettingsPage
         page={pageOf(c)}
         hosted={Boolean(account)}
         customDomain={account?.customDomain}
         allowCustomDomain={Boolean(account?.entitlements?.allowCustomDomain)}
+        allowWebhooks={allowWebhooks}
+        webhookUrl={currentWebhook}
+        webhookSigningSecret={allowWebhooks ? webhookSecret(config) : undefined}
         notice={noticeOf(c)}
         {...extra}
       />,
       status,
     );
+  };
   app.use("/settings", ownersOnly);
   app.use("/settings/*", ownersOnly);
   app.get("/settings", (c) => settings(c));
   if (config.identityKey || config.agentKey) {
     app.post("/settings/code", async (c) => settings(c, { code: await store.createLink({ purpose: "connect", email: viewerOf(c)!.email, minutes: 60 }) }));
+  }
+  if (allowWebhooks) {
+    app.post("/settings/webhook", async (c) => {
+      const get = await form(c);
+      const raw = get("webhook_url");
+      try {
+        const cleaned = cleanWebhookInput(raw);
+        if (account?.setWebhook) await account.setWebhook(cleaned);
+        else await store.setWebhookUrl(cleaned);
+      } catch (error) {
+        if (error instanceof InvalidInput) return settings(c, { webhookUrl: raw, error: error.message }, 400);
+        throw error;
+      }
+      return c.redirect("/settings?notice=webhook", 303);
+    });
   }
   if (account) {
     app.post("/settings/project", async (c) => {
@@ -503,20 +554,35 @@ export function createApp(config: Config, store: Store, account?: Account) {
     });
   }
 
+  const inboxFilterOf = (c: Ctx) => {
+    const kind = KINDS.find((each) => each === c.req.query("kind"));
+    const rawView = c.req.query("view");
+    const view: InboxView = rawView === "closed" ? "closed" : rawView === "proposals" ? "proposals" : "active";
+    const search = (c.req.query("q") ?? "").trim().slice(0, 100);
+    const label = (c.req.query("label") ?? "").trim().toLowerCase().slice(0, 40) || undefined;
+    const statuses: Status[] | undefined =
+      view === "closed" ? ["done", "declined"] : view === "proposals" ? undefined : ["open", "planned", "in_progress"];
+    return { kind, view, search, label, statuses, hasProposal: view === "proposals" };
+  };
+
   const inbox = new Hono<Env>();
   inbox.use(ownersOnly);
   inbox.get("/", async (c) => {
-    const kind = KINDS.find((each) => each === c.req.query("kind"));
-    const view = c.req.query("view") === "closed" ? "closed" : "active";
-    const search = (c.req.query("q") ?? "").trim().slice(0, 100);
+    const { kind, view, search, label, statuses, hasProposal } = inboxFilterOf(c);
     const pageNumber = positive(c.req.query("page")) ?? 1;
-    const items = await store.items({
-      kind,
-      statuses: view === "closed" ? ["done", "declined"] : ["open", "planned", "in_progress"],
-      search,
-      limit: PAGE_SIZE + 1,
-      offset: (pageNumber - 1) * PAGE_SIZE,
-    });
+    const [items, labels, proposalCount] = await Promise.all([
+      store.items({
+        kind,
+        statuses,
+        search,
+        label,
+        hasProposal,
+        limit: PAGE_SIZE + 1,
+        offset: (pageNumber - 1) * PAGE_SIZE,
+      }),
+      store.labels(),
+      store.proposalCount(),
+    ]);
     return render(
       c,
       <InboxPage
@@ -525,11 +591,76 @@ export function createApp(config: Config, store: Store, account?: Account) {
         kind={kind}
         view={view}
         search={search}
+        label={label}
+        labels={labels}
+        proposalCount={proposalCount}
         pageNumber={pageNumber}
         hasMore={items.length > PAGE_SIZE}
         notice={noticeOf(c)}
       />,
     );
+  });
+
+  inbox.get("/export.json", async (c) => {
+    const { kind, statuses, search, label, hasProposal } = inboxFilterOf(c);
+    const items = await store.items({ kind, statuses, search, label, hasProposal, limit: EXPORT_LIMIT, offset: 0 });
+    c.header("Cache-Control", "private, no-store");
+    c.header("Content-Disposition", 'attachment; filename="frondback-export.json"');
+    return c.json({
+      exported_at: new Date().toISOString(),
+      project: { name: config.name, url: config.url },
+      items: items.map((item) => ({
+        number: item.number,
+        kind: item.kind,
+        status: item.status,
+        title: item.title,
+        body: item.body,
+        labels: item.labels,
+        votes: item.kind === "idea" ? item.votes : undefined,
+        confirmed: item.confirmed,
+        hidden: item.hidden,
+        verified: item.verified,
+        reporter_email: item.email,
+        reporter_name: item.name,
+        pull_request: item.pr_url,
+        proposal: item.proposal,
+        context: item.context,
+        has_screenshot: item.has_screenshot,
+        created_at: item.created_at,
+      })),
+    });
+  });
+
+  inbox.get("/export.csv", async (c) => {
+    const { kind, statuses, search, label, hasProposal } = inboxFilterOf(c);
+    const items = await store.items({ kind, statuses, search, label, hasProposal, limit: EXPORT_LIMIT, offset: 0 });
+    const header = ["number", "kind", "status", "title", "body", "labels", "votes", "reporter_email", "reporter_name", "verified", "confirmed", "source", "page", "pull_request", "created_at"];
+    const rows = items.map((item) =>
+      [
+        item.number,
+        item.kind,
+        item.status,
+        item.title,
+        item.body,
+        item.labels.join(", "),
+        item.kind === "idea" ? item.votes : "",
+        item.email ?? "",
+        item.name ?? "",
+        item.verified,
+        item.confirmed,
+        item.context.source ?? "",
+        item.context.page ?? "",
+        item.pr_url ?? "",
+        item.created_at.toISOString(),
+      ]
+        .map(csvCell)
+        .join(","),
+    );
+    return c.body(`${header.join(",")}\n${rows.join("\n")}\n`, 200, {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Cache-Control": "private, no-store",
+      "Content-Disposition": 'attachment; filename="frondback-export.csv"',
+    });
   });
 
   const itemOf = async (c: Ctx) => {
@@ -564,7 +695,9 @@ export function createApp(config: Config, store: Store, account?: Account) {
       case "status": {
         const status = get("status");
         if (!isStatus(status)) return showItem(c, item, { error: "Pick a status." }, 400);
+        const previousStatus = item.status;
         await store.setStatus(item.id, status);
+        if (status !== previousStatus) await emitWebhook("item.status_changed", item.number, { previousStatus });
         return back(c, item, "status");
       }
       case "labels":
@@ -582,7 +715,9 @@ export function createApp(config: Config, store: Store, account?: Account) {
         return back(c, item, "note");
       }
       case "publish":
-        if (item.kind === "idea" && !item.confirmed) await store.confirmItem(item.id);
+        if (item.kind === "idea" && !item.confirmed && (await store.confirmItem(item.id))) {
+          await emitWebhook("item.created", item.number);
+        }
         return back(c, item, "posted");
       case "hidden": {
         const hidden = get("hidden") === "1";
@@ -612,7 +747,11 @@ export function createApp(config: Config, store: Store, account?: Account) {
           return back(c, into, "merged");
         }
         await store.setProposal(item.id, null);
-        if (proposal.status) await store.setStatus(item.id, proposal.status);
+        if (proposal.status) {
+          const previousStatus = item.status;
+          await store.setStatus(item.id, proposal.status);
+          if (proposal.status !== previousStatus) await emitWebhook("item.status_changed", item.number, { previousStatus });
+        }
         const reply = get("reply").replace(/\r\n?/g, "\n").trim().slice(0, 5000);
         const sent = proposal.reply && reply ? await sendReply(item, reply) : true;
         return back(c, item, sent ? "approved" : "replied_no_email");

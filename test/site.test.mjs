@@ -34,3 +34,12 @@ test("the setup prompt is the same everywhere", () => {
   const prompt = read("src/views/shared.tsx").match(/SELF_HOST = "([^"]+)"/)[1];
   for (const file of ["README.md", "docs/README.md", "site/dist/index.html"]) assert.ok(read(file).includes(prompt), file);
 });
+
+test("the Next.js guide and MIT widget bundle build cleanly", () => {
+  assert.ok(isFile("site/dist/docs/nextjs-integration/index.html"));
+  assert.match(read("src/widget/LICENSE"), /MIT License/);
+  const widget = read("site/dist/widget.js");
+  for (const feature of ["destroy", "excludePaths", "data-frondback", "Escape"]) {
+    assert.ok(widget.includes(feature), `widget.js includes ${feature}`);
+  }
+});

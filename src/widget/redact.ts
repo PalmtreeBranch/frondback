@@ -1,3 +1,7 @@
+/**
+ * @license MIT
+ * Copyright (c) PalmtreeBranch. Host products may embed or bundle this widget under the MIT License.
+ */
 const SENSITIVE_WORDS = new Set([
   "token",
   "tokens",

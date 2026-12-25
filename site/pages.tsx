@@ -10,6 +10,7 @@ const DOCS = [
   ["README.md", "Get started"],
   ["placement.md", "Put it where it fits"],
   ["signed-in-users.md", "Signed-in users"],
+  ["nextjs-integration.md", "Next.js and React"],
   ["inbox.md", "Work the inbox"],
   ["settings.md", "Settings"],
   ["privacy.md", "Privacy and security"],

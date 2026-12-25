@@ -1,5 +1,11 @@
-import { emit, identify, move, option, watchErrors, type AskOptions, type Kind, type OpenOptions } from "./core.ts";
+/**
+ * @license MIT
+ * Copyright (c) PalmtreeBranch. Host products may embed or bundle this widget under the MIT License.
+ */
+import { clearLogs, emit, identify, isExcludedPath, move, option, watchErrors, type AskOptions, type Kind, type OpenOptions } from "./core.ts";
 import { FeedbackForm, isolate } from "./form.ts";
+
+let teardown: (() => void) | null = null;
 
 const api = {
   /** Opens the panel. Pass a kind, or options. */
@@ -9,6 +15,8 @@ const api = {
   ask: (options: AskOptions) => use((w) => w.ask(options)),
   /** Pass a signed token, or a function that returns one. Pass null when the user signs out. */
   identify,
+  /** Removes the floating widget and unhooks global listeners (for SPA teardown on private routes). */
+  destroy: () => teardown?.(),
 };
 type Call = { [Name in keyof typeof api]: [name: Name, ...args: Parameters<(typeof api)[Name]>] }[keyof typeof api];
 
@@ -73,10 +81,25 @@ class Floating {
     return kind === "bug" || kind === "idea" || kind === "comment" ? { kind } : {};
   }
 
-  /** Nothing floats over a product unless it asks for it. */
+  /** Nothing floats over a product unless it asks for it, and never on excluded routes. */
   private showLauncher(show: boolean) {
     const launcher = option("launcher");
-    this.launcher.hidden = !show || (launcher !== "button" && launcher !== "icon");
+    this.launcher.hidden = !show || isExcludedPath() || (launcher !== "button" && launcher !== "icon");
+  }
+
+  syncRoute() {
+    if (isExcludedPath()) {
+      this.card.hidden = true;
+      if (this.panel.open) this.panel.close();
+      this.showLauncher(false);
+    } else if (!this.panel.open && this.card.hidden) {
+      this.showLauncher(true);
+    }
+  }
+
+  remove() {
+    if (this.panel.open) this.panel.close();
+    this.host.remove();
   }
 
   /** Some frameworks replace the body's children when moving between pages. */
@@ -85,6 +108,7 @@ class Floating {
   }
 
   open(options: OpenOptions) {
+    if (isExcludedPath()) return;
     this.attach();
     if (this.panel.open && !this.closing) {
       // Never throw away what someone is typing.
@@ -118,7 +142,7 @@ class Floating {
   }
 
   ask(options: AskOptions) {
-    if (this.panel.open || !this.card.hidden || !options.id) return;
+    if (isExcludedPath() || this.panel.open || !this.card.hidden || !options.id) return;
     const failed = options.error !== undefined;
     if (!options.force && !this.due(options.id, options.every ?? (failed ? 1 : Infinity), failed)) return;
     this.attach();
@@ -203,31 +227,70 @@ function use(action: (floating: Floating) => void) {
 }
 
 if (!window.Frondback) {
+  const listeners = new AbortController();
+  const { signal } = listeners;
   window.Frondback = api;
   const run = ([name, ...args]: Call) => (api[name] as (...values: unknown[]) => void)?.(...args);
   const early = window.frondbackQueue;
   window.frondbackQueue = { push: (...calls: Call[]) => calls.forEach(run) };
   if (Array.isArray(early)) early.forEach(run);
 
-  watchErrors((error) => {
+  const unwatchErrors = watchErrors((error) => {
     if (option("askOnError") !== undefined) api.ask({ id: "uncaught-error", error });
-  });
+  }, signal);
+
+  // Track SPA client-side route changes so data-exclude-paths hides the widget on private pages.
+  const onRoute = () => floating?.syncRoute();
+  addEventListener("popstate", onRoute, { signal });
+  addEventListener("hashchange", onRoute, { signal });
+  const pushState = history.pushState;
+  const replaceState = history.replaceState;
+  const wrapHistory = <T extends typeof history.pushState>(fn: T): T =>
+    function (this: History, ...args: Parameters<T>) {
+      const result = fn.apply(this, args);
+      onRoute();
+      return result;
+    } as T;
+  const wrappedPush = wrapHistory(pushState);
+  const wrappedReplace = wrapHistory(replaceState);
+  history.pushState = wrappedPush;
+  history.replaceState = wrappedReplace;
 
   // <button data-frondback-open="bug" data-frondback-source="Invoices">, also on elements added later.
-  document.addEventListener("click", (event) => {
-    const trigger = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-frondback-open]") : null;
-    if (!trigger) return;
-    event.preventDefault();
-    const { frondbackOpen: kind, frondbackSource: source, frondbackTitle: title } = trigger.dataset;
-    api.open({ kind: kind === "bug" || kind === "idea" || kind === "comment" ? kind : undefined, source, title });
-  });
+  document.addEventListener(
+    "click",
+    (event) => {
+      const trigger = event.target instanceof Element ? event.target.closest<HTMLElement>("[data-frondback-open]") : null;
+      if (!trigger) return;
+      event.preventDefault();
+      const { frondbackOpen: kind, frondbackSource: source, frondbackTitle: title } = trigger.dataset;
+      api.open({ kind: kind === "bug" || kind === "idea" || kind === "comment" ? kind : undefined, source, title });
+    },
+    { signal },
+  );
 
   const start = () => {
+    if (signal.aborted) return;
     floating = new Floating();
     if (!customElements.get("frondback-form")) customElements.define("frondback-form", InlineForm);
     for (const action of waiting) action(floating);
     waiting = [];
   };
   if (document.body) start();
-  else addEventListener("DOMContentLoaded", start);
+  else addEventListener("DOMContentLoaded", start, { signal });
+
+  teardown = () => {
+    listeners.abort();
+    unwatchErrors();
+    if (history.pushState === wrappedPush) history.pushState = pushState;
+    if (history.replaceState === wrappedReplace) history.replaceState = replaceState;
+    floating?.remove();
+    floating = null;
+    waiting = [];
+    clearLogs();
+    identify(null);
+    delete window.Frondback;
+    delete window.frondbackQueue;
+    teardown = null;
+  };
 }

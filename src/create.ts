@@ -1,4 +1,4 @@
-import { createApp, type Account } from "./app.tsx";
+import { createApp, signWebhook, webhookSecret, type Account } from "./app.tsx";
 import { readConfig, type Config, type Server } from "./config.ts";
 import { connect, isPoolerUrl, migrate, parseDatabaseConfig } from "./db.ts";
 import { closeMail } from "./email.ts";
@@ -6,7 +6,7 @@ import { createHosted, type HostedOptions } from "./hosted.tsx";
 import type { Entitlements, Project } from "./projects.ts";
 import { PostgresScreenshotStore, Store, type ScreenshotStore } from "./store.ts";
 
-export { isPoolerUrl, parseDatabaseConfig, PostgresScreenshotStore, readConfig, Store };
+export { isPoolerUrl, parseDatabaseConfig, PostgresScreenshotStore, readConfig, signWebhook, Store, webhookSecret };
 export type { Account, Config, Entitlements, HostedOptions, Project, ScreenshotStore, Server };
 
 /** The whole app as one fetch handler. The database is prepared on the first request. */

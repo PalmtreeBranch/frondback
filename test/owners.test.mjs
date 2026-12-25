@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
+import { signWebhook, webhookSecret } from "../dist/create.mjs";
 import { identity, OWNER, PNG, start, randomIp } from "./helpers.mjs";
 
 let t, owner, member;
@@ -115,4 +116,58 @@ test("another visitor spamming owner sign-in cannot lock the owner out, and extr
   assert.equal(realOwnerRes.status, 200);
 
   assert.equal((await t.get("/inbox", `${owner}.trailing`)).status, 303);
+});
+
+test("outbound webhooks reject private hosts and sign item.created, item.proposal_created and item.status_changed", async () => {
+  for (const bad of ["http://hooks.shop.test/plain", "https://localhost/hook", "https://127.0.0.1/hook", "https://169.254.169.254/meta"]) {
+    assert.equal((await t.post("/settings/webhook", { webhook_url: bad }, { cookie: owner })).status, 400, bad);
+  }
+  const saved = await t.post("/settings/webhook", { webhook_url: "https://hooks.shop.test/events" }, { cookie: owner });
+  assert.equal(saved.status, 303);
+
+  const before = t.webhooks.length;
+  const num = await bug("Webhook bug report");
+  await t.agent(`/items/${num}`, { method: "PATCH", body: { labels: ["billing"], suggest: { status: "in_progress", reason: "Investigating" } } });
+  await t.post(`/inbox/${num}/proposal`, { action: "approve" }, { cookie: owner });
+
+  const events = t.webhooks.slice(before);
+  assert.deepEqual(events.map((e) => e.body.event), ["item.created", "item.proposal_created", "item.status_changed"]);
+  assert.equal(events[2].body.item.previous_status, "open");
+  assert.equal(events[2].body.item.status, "in_progress");
+
+  // Verify HMAC-SHA256 signature header matches payload and derived secret.
+  const first = events[0];
+  const ts = Number(first.headers["x-frondback-timestamp"]);
+  assert.equal(first.headers["x-frondback-signature"], signWebhook(webhookSecret(t.app.config), ts, first.raw));
+
+  // Turn webhook off again so later tests stay quiet.
+  assert.equal((await t.post("/settings/webhook", { webhook_url: "" }, { cookie: owner })).status, 303);
+});
+
+test("inbox filters by Needs your yes and label, and exports safe CSV and JSON for owners only", async () => {
+  const plain = await bug("Unlabeled layout glitch");
+  const tagged = await bug("=SUM(1,2) formula title\nInvoice rounding");
+  await t.agent(`/items/${tagged}`, { method: "PATCH", body: { labels: ["invoices"], suggest: { status: "planned" } } });
+
+  const proposalsHtml = (await t.get("/inbox?view=proposals", owner)).text;
+  assert.ok(proposalsHtml.includes("formula title") && !proposalsHtml.includes("Unlabeled layout glitch"));
+
+  const labeledHtml = (await t.get("/inbox?label=invoices", owner)).text;
+  assert.ok(labeledHtml.includes("formula title") && !labeledHtml.includes("Unlabeled layout glitch"));
+  assert.ok(plain > 0);
+
+  // Non-owners cannot export.
+  assert.equal((await t.get("/inbox/export.json")).status, 303);
+  assert.equal((await t.get("/inbox/export.csv", member)).status, 403);
+
+  const jsonExport = await t.get("/inbox/export.json?label=invoices", owner);
+  assert.equal(jsonExport.status, 200);
+  const parsed = JSON.parse(jsonExport.text);
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].number, tagged);
+
+  const csvExport = await t.get("/inbox/export.csv?label=invoices", owner);
+  assert.equal(csvExport.status, 200);
+  assert.match(csvExport.headers.get("content-type"), /^text\/csv/);
+  assert.ok(csvExport.text.includes("'=SUM(1,2) formula title"), "spreadsheet formula prefix is neutralized");
 });

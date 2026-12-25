@@ -1,3 +1,7 @@
+/**
+ * @license MIT
+ * Copyright (c) PalmtreeBranch. Host products may embed or bundle this widget under the MIT License.
+ */
 import { domToCanvas } from "modern-screenshot";
 
 const MAX_EDGE = 1600;

@@ -33,11 +33,18 @@ export async function start(overrides = {}) {
     ...overrides,
   };
   const mail = [];
+  const webhooks = [];
   const previousFetch = globalThis.fetch;
   globalThis.fetch = async (url, init) => {
-    if (url !== "https://api.resend.com/emails") throw new Error(`Unexpected request to ${url}`);
-    mail.push(JSON.parse(init.body));
-    return Response.json({ id: "test" });
+    if (url === "https://api.resend.com/emails") {
+      mail.push(JSON.parse(init.body));
+      return Response.json({ id: "test" });
+    }
+    if (String(url).startsWith("https://hooks.")) {
+      webhooks.push({ url: String(url), headers: init.headers, raw: init.body, body: JSON.parse(init.body) });
+      return new Response("ok", { status: 200 });
+    }
+    throw new Error(`Unexpected request to ${url}`);
   };
   const app = create(config);
   const sql = postgres(databaseUrl, { max: 1 });
@@ -84,7 +91,7 @@ export async function start(overrides = {}) {
     await admin.unsafe(`drop database ${name} with (force)`);
     await admin.end();
   };
-  return { app, sql, mail, request, post, get, send, agent, linkFor, signIn, stop };
+  return { app, sql, mail, webhooks, request, post, get, send, agent, linkFor, signIn, stop };
 }
 
 export const randomIp = () => `198.51.100.${Math.floor(Math.random() * 250)}:${Math.random()}`;

@@ -48,7 +48,8 @@ export function parseDatabaseConfig(rawUrl: string, env: Record<string, string |
   } catch {
     // Non-URL connection strings pass through untouched.
   }
-  const max = env.VERCEL ? (pooler ? 3 : 1) : 5;
+  const configuredMax = Number(env.DATABASE_POOL_SIZE);
+  const max = Number.isInteger(configuredMax) && configuredMax > 0 ? Math.min(configuredMax, 100) : env.VERCEL ? (pooler ? 3 : 1) : 5;
   return { url: cleanUrl, pooler, prepare, max };
 }
 

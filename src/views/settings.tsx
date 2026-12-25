@@ -28,6 +28,9 @@ export function SettingsPage({
   form,
   customDomain,
   allowCustomDomain,
+  webhookUrl,
+  webhookSigningSecret,
+  allowWebhooks = true,
   notice,
   error,
 }: {
@@ -37,6 +40,9 @@ export function SettingsPage({
   form?: ProjectForm;
   customDomain?: string | null;
   allowCustomDomain?: boolean;
+  webhookUrl?: string | null;
+  webhookSigningSecret?: string;
+  allowWebhooks?: boolean;
   notice?: string;
   error?: string;
 }) {
@@ -170,6 +176,31 @@ export function SettingsPage({
               <button class="button secondary" type="submit">
                 Save project
               </button>
+            </form>
+          </section>
+        ) : null}
+
+        {allowWebhooks ? (
+          <section aria-labelledby="webhooks">
+            <h2 id="webhooks">Webhooks</h2>
+            <p>Posts signed JSON for new items, status changes and agent suggestions. Leave empty to turn off.</p>
+            <form class="form" method="post" action="/settings/webhook">
+              <label>
+                <span>
+                  Endpoint URL <small>Must use https://</small>
+                </span>
+                <input name="webhook_url" type="url" maxlength={500} value={webhookUrl ?? ""} placeholder="https://example.com/webhooks/frondback" autocomplete="off" />
+              </label>
+              <div class="actions">
+                <button class="button secondary" type="submit">
+                  Save webhook
+                </button>
+                {webhookSigningSecret ? (
+                  <button class="button secondary" type="button" data-copy={webhookSigningSecret}>
+                    Copy signing secret
+                  </button>
+                ) : null}
+              </div>
             </form>
           </section>
         ) : null}

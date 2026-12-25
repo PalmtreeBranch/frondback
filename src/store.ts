@@ -465,6 +465,18 @@ export class Store {
     }
   }
 
+  async webhookUrl(): Promise<string | null> {
+    const [row] = await this.sql<{ webhook_url: string | null }[]>`
+      select webhook_url from frondback.projects where id = ${this.project}`;
+    return row?.webhook_url ?? null;
+  }
+
+  async setWebhookUrl(url: string | null) {
+    await this.sql`
+      update frondback.projects set webhook_url = ${url}, updated_at = clock_timestamp()
+      where id = ${this.project}`;
+  }
+
   // One-time links
 
   async createLink(input: { purpose: LinkPurpose; email: string; itemId?: string; next?: string; minutes: number }) {

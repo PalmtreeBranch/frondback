@@ -158,8 +158,13 @@ input:not([type="radio"]):focus, textarea:focus, select:focus { outline: none; b
 .row:focus-visible { outline-offset: -2px; }
 .row strong { display: block; overflow-wrap: anywhere; }
 .row > :last-child { grid-column: 3; }
-.tag { padding: 1px 8px; border-radius: 99px; background: var(--surface-muted); color: var(--text-secondary); font-size: 12px; font-weight: 500; }
+.tag { padding: 1px 8px; border-radius: 99px; background: var(--surface-muted); color: var(--text-secondary); font-size: 12px; font-weight: 500; text-decoration: none; }
 .row:hover .tag { background: var(--background); }
+.labels { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.labels a.tag { padding: 4px 10px; border: 1px solid var(--border-subtle); }
+.labels a.tag:hover { color: var(--foreground); border-color: var(--border-strong); }
+.labels a.tag[aria-current] { background: var(--accent-subtle); border-color: color-mix(in srgb, var(--accent) 45%, transparent); color: var(--accent); }
+.exports { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 16px; font-size: 13px; }
 .flag { padding: 3px 10px; border-radius: 99px; background: var(--accent-subtle); color: var(--accent); font-size: 13px; font-weight: 500; white-space: nowrap; }
 @media (max-width: 640px) {
   .row { grid-template-columns: minmax(0, 1fr) auto; gap: 8px 12px; padding: 14px 16px; }

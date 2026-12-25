@@ -48,6 +48,7 @@ export function createHosted(server: Server, sql: Sql, options: HostedOptions = 
       customDomain: project.custom_domain,
       mainHost,
       save: (input) => projects.update(project.id, input),
+      setWebhook: (url) => projects.setWebhook(project.id, url),
       newKeys: () => projects.newKeys(project.id),
       confirm: () => projects.confirm(project.id),
       delete: async () => {

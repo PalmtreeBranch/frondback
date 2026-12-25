@@ -4,24 +4,36 @@ import { Chevron, kindLabel, Layout, Notice, Paragraphs, statusLabel, When, type
 
 const who = (item: Pick<Item, "name" | "email">) => item.name || item.email || "Anonymous";
 
+export type InboxView = "active" | "proposals" | "closed";
+
 export function InboxPage(props: {
   page: Page;
   items: Item[];
   kind?: Kind;
-  view: "active" | "closed";
+  view: InboxView;
   search: string;
+  label?: string;
+  labels: string[];
+  proposalCount: number;
   pageNumber: number;
   hasMore: boolean;
   notice?: string;
 }) {
-  const { page, items, kind, view, search, pageNumber, hasMore } = props;
-  const href = (next: Record<string, string | undefined>) => {
+  const { page, items, kind, view, search, label, labels, proposalCount, pageNumber, hasMore } = props;
+  const queryOf = (next: Record<string, string | undefined>) => {
     const query = new URLSearchParams();
-    for (const [key, value] of Object.entries({ kind, view: view === "active" ? undefined : view, q: search, ...next })) {
+    for (const [key, value] of Object.entries({ kind, view: view === "active" ? undefined : view, label, q: search, ...next })) {
       if (value) query.set(key, value);
     }
-    const text = query.toString();
+    return query.toString();
+  };
+  const href = (next: Record<string, string | undefined>) => {
+    const text = queryOf(next);
     return text ? `/inbox?${text}` : "/inbox";
+  };
+  const exportHref = (format: "csv" | "json") => {
+    const text = queryOf({ page: undefined });
+    return text ? `/inbox/export.${format}?${text}` : `/inbox/export.${format}`;
   };
   return (
     <Layout page={page} section="inbox" title={`Inbox | ${page.config.name} feedback`}>
@@ -42,19 +54,32 @@ export function InboxPage(props: {
           <a href={href({ view: undefined })} aria-current={view === "active" ? "true" : undefined}>
             To do
           </a>
+          <a href={href({ view: "proposals" })} aria-current={view === "proposals" ? "true" : undefined}>
+            Needs your yes{proposalCount ? <> ({proposalCount})</> : null}
+          </a>
           <a href={href({ view: "closed" })} aria-current={view === "closed" ? "true" : undefined}>
             Closed
           </a>
         </nav>
         <form class="search" method="get" action="/inbox">
           {kind ? <input type="hidden" name="kind" value={kind} /> : null}
-          {view === "closed" ? <input type="hidden" name="view" value="closed" /> : null}
+          {view !== "active" ? <input type="hidden" name="view" value={view} /> : null}
+          {label ? <input type="hidden" name="label" value={label} /> : null}
           <input name="q" type="search" value={search} aria-label="Search the inbox" placeholder="Search text, email or label" />
           <button class="button secondary" type="submit">
             Search
           </button>
         </form>
       </div>
+      {labels.length ? (
+        <nav class="labels" aria-label="Labels">
+          {labels.map((each) => (
+            <a class="tag" href={href({ label: label === each ? undefined : each })} aria-current={label === each ? "true" : undefined}>
+              {each}
+            </a>
+          ))}
+        </nav>
+      ) : null}
       {items.length ? (
         <ul class="group">
           {items.map((item) => (
@@ -71,8 +96,8 @@ export function InboxPage(props: {
                     {!item.confirmed ? <span>Waiting for email confirmation</span> : null}
                     {item.hidden ? <span>Hidden</span> : null}
                     {item.pr_url ? <span>Has a pull request</span> : null}
-                    {item.labels.map((label) => (
-                      <span class="tag">{label}</span>
+                    {item.labels.map((each) => (
+                      <span class="tag">{each}</span>
                     ))}
                   </span>
                 </span>
@@ -86,9 +111,25 @@ export function InboxPage(props: {
         </ul>
       ) : (
         <div class="group"><div class="empty">
-          <h2>{search ? "No matches" : view === "closed" ? "Nothing closed yet" : "All clear"}</h2>
-          <p>{search ? "Try fewer words." : view === "closed" ? "Finished and declined items end up here." : "New feedback lands here, and you get an email."}</p>
-          {!search && view === "active" && !kind ? (
+          <h2>
+            {search || label
+              ? "No matches"
+              : view === "proposals"
+                ? "Nothing waiting for your yes"
+                : view === "closed"
+                  ? "Nothing closed yet"
+                  : "All clear"}
+          </h2>
+          <p>
+            {search || label
+              ? "Try fewer words or clear the label filter."
+              : view === "proposals"
+                ? "When your coding agent suggests a status, reply or duplicate merge, it shows up here."
+                : view === "closed"
+                  ? "Finished and declined items end up here."
+                  : "New feedback lands here, and you get an email."}
+          </p>
+          {!search && !label && view === "active" && !kind ? (
             <a class="button secondary" href="/settings">
               Add it to your product
             </a>
@@ -101,6 +142,10 @@ export function InboxPage(props: {
           {hasMore ? <a href={href({ page: String(pageNumber + 1) })}>Next</a> : null}
         </nav>
       ) : null}
+      <div class="exports">
+        <a href={exportHref("csv")}>Export CSV</a>
+        <a href={exportHref("json")}>Export JSON</a>
+      </div>
     </Layout>
   );
 }
