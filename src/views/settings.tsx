@@ -1,4 +1,5 @@
-import { Layout, Notice, type Page } from "./shared.tsx";
+import type { AuthorizeAsk, ConnectedApp } from "../oauth.ts";
+import { Layout, Notice, When, type Page } from "./shared.tsx";
 
 export type ProjectForm = { name: string; sites: string; owners: string; customDomain?: string };
 
@@ -21,6 +22,68 @@ const PLACES = [
   ["float", "A floating button"],
 ] as const;
 
+const MCP_CLIENTS = [
+  ["claude", "Claude"],
+  ["chatgpt", "ChatGPT"],
+  ["vscode", "GitHub Copilot / VS Code"],
+  ["cursor", "Cursor"],
+  ["antigravity", "Antigravity"],
+  ["bearer", "API key (headless)"],
+] as const;
+
+export function OAuthConsentPage({
+  page,
+  ask,
+  host,
+  local,
+  csrf,
+}: {
+  page: Page;
+  ask: AuthorizeAsk;
+  host: string;
+  local: boolean;
+  csrf: string;
+}) {
+  const who = local ? `an app on your computer (${host})` : host;
+  return (
+    <Layout page={page} title={`Connect app | ${page.config.name} feedback`}>
+      <div class="narrow stack">
+        <div>
+          <h1>Let {who} work this inbox?</h1>
+          <p class="lead">
+            {ask.clientName ? `It calls itself "${ask.clientName}". ` : ""}
+            It can read feedback items, console errors and masked screenshots, add labels, pull request links and private notes, and suggest replies or status changes. Nothing reaches your users until you approve it.
+          </p>
+        </div>
+        <Notice>
+          {local
+            ? "Allow this only if you just started connecting from an app on this computer."
+            : `Allow this only if you just pressed Connect on ${host}.`}{" "}
+          If someone sent you this link, press Cancel.
+        </Notice>
+        <form class="actions" method="post" action="/oauth/authorize" data-redirect="1">
+          <input type="hidden" name="csrf" value={csrf} />
+          <input type="hidden" name="client_id" value={ask.clientId} />
+          <input type="hidden" name="redirect_uri" value={ask.redirectUri} />
+          <input type="hidden" name="code_challenge" value={ask.codeChallenge} />
+          <input type="hidden" name="code_challenge_method" value="S256" />
+          <input type="hidden" name="response_type" value="code" />
+          {ask.state !== undefined ? <input type="hidden" name="state" value={ask.state} /> : null}
+          <button class="button" type="submit" name="decision" value="allow">
+            Allow access
+          </button>
+          <button class="button secondary" type="submit" name="decision" value="deny">
+            Cancel
+          </button>
+        </form>
+        <p class="hint">
+          Signed in as {page.viewer?.email}. You can revoke access anytime under Settings, AI &amp; MCP.
+        </p>
+      </div>
+    </Layout>
+  );
+}
+
 export function SettingsPage({
   page,
   hosted,
@@ -31,6 +94,7 @@ export function SettingsPage({
   webhookUrl,
   webhookSigningSecret,
   allowWebhooks = true,
+  connectedApps = [],
   notice,
   error,
 }: {
@@ -43,10 +107,15 @@ export function SettingsPage({
   webhookUrl?: string | null;
   webhookSigningSecret?: string;
   allowWebhooks?: boolean;
+  connectedApps?: ConnectedApp[];
   notice?: string;
   error?: string;
 }) {
   const { config } = page;
+  const mcpUrl = `${config.url}/api/mcp`;
+  const cursorDeeplink = `cursor://anysphere.cursor-deeplink/mcp/install?name=frondback&config=${encodeURIComponent(
+    Buffer.from(JSON.stringify({ url: mcpUrl })).toString("base64"),
+  )}`;
   const prompt = `Add Frondback to this product. Read ${config.url}/connect.md and follow it.${code ? ` The setup code is ${code}. It works once, for an hour.` : ""}`;
   const values = form ?? {
     name: config.name,
@@ -138,6 +207,120 @@ export function SettingsPage({
                 Show an example
               </button>
             </div>
+          </div>
+        </section>
+
+        <section aria-labelledby="mcp">
+          <h2 id="mcp">AI &amp; MCP</h2>
+          <p>
+            Connect Claude, ChatGPT, GitHub Copilot, Cursor or Antigravity directly to your feedback inbox. OAuth 2.1 signs you in automatically, and every reply or status change still waits for your approval.
+          </p>
+          <div class="stack">
+            <div class="group clients">
+              <fieldset>
+                <legend class="visually-hidden">MCP client</legend>
+                {MCP_CLIENTS.map(([value, label], index) => (
+                  <label>
+                    <input type="radio" name="mcp_client" value={value} checked={!index} />
+                    {label}
+                  </label>
+                ))}
+              </fieldset>
+              <div data-client="claude">
+                <p>In Claude Web or Claude Desktop, open Settings, Connectors, Add custom connector and paste your MCP server URL.</p>
+                <Snippet code={mcpUrl} />
+                <p>Or add it to Claude Code from your terminal:</p>
+                <Snippet code={`claude mcp add --transport http frondback ${mcpUrl}`} />
+              </div>
+              <div data-client="chatgpt">
+                <p>In ChatGPT, open Settings, Apps &amp; Connectors, Add MCP Server and paste this URL. OAuth 2.1 + PKCE is discovered automatically.</p>
+                <Snippet code={mcpUrl} />
+              </div>
+              <div data-client="vscode">
+                <p>Add this to .vscode/mcp.json in your project for GitHub Copilot and VS Code Agent Mode:</p>
+                <Snippet
+                  code={JSON.stringify(
+                    { servers: { frondback: { type: "http", url: mcpUrl } } },
+                    null,
+                    2,
+                  )}
+                />
+              </div>
+              <div data-client="cursor">
+                <p>Install in one click, or add this to .cursor/mcp.json in your repository:</p>
+                <a class="button secondary" href={cursorDeeplink}>
+                  Install in Cursor
+                </a>
+                <Snippet
+                  code={JSON.stringify(
+                    { mcpServers: { frondback: { url: mcpUrl } } },
+                    null,
+                    2,
+                  )}
+                />
+              </div>
+              <div data-client="antigravity">
+                <p>Add this to mcp_config.json in Antigravity:</p>
+                <Snippet
+                  code={JSON.stringify(
+                    { mcpServers: { frondback: { serverUrl: mcpUrl } } },
+                    null,
+                    2,
+                  )}
+                />
+              </div>
+              <div data-client="bearer">
+                <p>For headless CI agents or MCP clients without interactive OAuth, pass FRONDBACK_AGENT_KEY as a Bearer token:</p>
+                <Snippet
+                  code={JSON.stringify(
+                    {
+                      mcpServers: {
+                        frondback: {
+                          url: mcpUrl,
+                          headers: { Authorization: "Bearer ${FRONDBACK_AGENT_KEY}" },
+                        },
+                      },
+                    },
+                    null,
+                    2,
+                  )}
+                />
+                {config.agentKey ? (
+                  <button class="button secondary" type="button" data-copy={config.agentKey}>
+                    Copy FRONDBACK_AGENT_KEY
+                  </button>
+                ) : null}
+              </div>
+            </div>
+
+            {connectedApps.length ? (
+              <ul class="group" aria-label="Connected OAuth apps">
+                {connectedApps.map((app) => (
+                  <li class="app-row">
+                    <div>
+                      <strong>{app.name || app.host}</strong>
+                      <div class="meta">
+                        <span>{app.local ? `Local app (${app.host})` : app.host}</span>
+                        <span>Authorized by {app.owner_email}</span>
+                        <span>
+                          Connected <When date={app.created_at} />
+                        </span>
+                        {app.last_used_at ? (
+                          <span>
+                            Last used <When date={app.last_used_at} />
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    <form method="post" action={`/settings/apps/${app.id}/revoke`}>
+                      <button class="button danger" type="submit">
+                        Revoke
+                      </button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
           </div>
         </section>
 

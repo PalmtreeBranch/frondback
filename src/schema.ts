@@ -138,4 +138,44 @@ export const migrations: string[] = [
   update frondback.items i set has_screenshot = true
     where exists (select 1 from frondback.screenshots s where s.item_id = i.id);
   `,
+  `
+  -- OAuth 2.1 with PKCE and Dynamic Client Registration for MCP clients, scoped per project.
+  create table frondback.oauth_clients (
+    id text primary key,
+    project_id uuid not null references frondback.projects (id) on delete cascade,
+    name text not null default '',
+    redirect_uris text[] not null,
+    created_at timestamptz not null default now(),
+    used_at timestamptz,
+    unique (project_id, id)
+  );
+  create index oauth_clients_project on frondback.oauth_clients (project_id, created_at desc);
+
+  create table frondback.oauth_grants (
+    id uuid primary key default gen_random_uuid(),
+    project_id uuid not null references frondback.projects (id) on delete cascade,
+    client_id text not null,
+    owner_email text not null,
+    code_hash text unique,
+    code_expires_at timestamptz,
+    code_challenge text not null,
+    redirect_uri text not null,
+    access_hash text unique,
+    access_expires_at timestamptz,
+    refresh_hash text unique,
+    old_refresh_hash text,
+    refresh_expires_at timestamptz,
+    turn integer not null default 0,
+    used boolean not null default false,
+    turned_at timestamptz,
+    created_at timestamptz not null default now(),
+    last_used_at timestamptz,
+    foreign key (project_id, client_id) references frondback.oauth_clients (project_id, id) on delete cascade
+  );
+  create index oauth_grants_project on frondback.oauth_grants (project_id, created_at desc);
+  create index oauth_grants_old_refresh on frondback.oauth_grants (old_refresh_hash) where old_refresh_hash is not null;
+
+  alter table frondback.oauth_clients enable row level security;
+  alter table frondback.oauth_grants enable row level security;
+  `,
 ];

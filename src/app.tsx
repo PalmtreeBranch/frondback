@@ -9,18 +9,36 @@ import { list, matchesSiteOrigin, type Config } from "./config.ts";
 import { normalizeEmail, pseudonym, seal, unseal, verifyIdentity } from "./crypto.ts";
 import { sendMail, type Mail } from "./email.ts";
 import { asset, assetVersion, basics, form, network, render, sameOriginPosts, SHORT, type Ctx, type Env, type Status as HttpStatus } from "./http.ts";
+import { mcpApi } from "./mcp.ts";
+import {
+  issueAuthorizationCode,
+  listConnectedApps,
+  mountOAuthPublic,
+  readAuthorizeAsk,
+  receiver,
+  revokeConnectedApp,
+} from "./oauth.ts";
 import { cleanCustomDomain, cleanName, DEFAULT_HOSTED_ENTITLEMENTS, siteOrigins, type Entitlements } from "./projects.ts";
 import { KINDS, STATUSES, type Item, type Kind, type Person, type Proposal, type Status, type Store } from "./store.ts";
 import { cleanLabels, InvalidInput, parseSubmission } from "./submission.ts";
 import { BoardPage, IdeaPage, LinkPage, MessagePage, NewIdeaPage, SignInPage, type IdeaForm } from "./views/board.tsx";
 import { InboxPage, ItemPage, type InboxView } from "./views/inbox.tsx";
-import { SettingsPage, type ProjectForm } from "./views/settings.tsx";
+import { OAuthConsentPage, SettingsPage, type ProjectForm } from "./views/settings.tsx";
 import { kindLabel, type Page, type Viewer } from "./views/shared.tsx";
 import { cleanWebhookInput, dispatchWebhook, signWebhook, webhookSecret, type WebhookEvent } from "./webhooks.ts";
 
 export { signWebhook, webhookSecret };
 
 type Session = { personId: string; email: string; exp: number };
+type ConsentCsrf = {
+  purpose: "oauth_consent";
+  email: string;
+  clientId: string;
+  redirectUri: string;
+  codeChallenge: string;
+  state: string;
+  exp: number;
+};
 
 /** What an owner can change on the hosted version. A self-hosted install is set up in its environment. */
 export type Account = {
@@ -55,6 +73,7 @@ const NOTICES: Record<string, string> = {
   saved: "Saved.",
   keys: "New keys made. The old ones no longer work.",
   webhook: "Webhook saved.",
+  revoked: "App disconnected.",
 };
 
 /** Neutralizes spreadsheet formula prefixes (=, +, -, @, tab, CR) and quotes CSV cells safely. */
@@ -65,10 +84,12 @@ function csvCell(value: string | number | boolean | null | undefined): string {
 }
 
 /** Only paths on this site, so a crafted link can't send people elsewhere. */
-function localPath(value: unknown, fallback = "/"): string {
-  if (typeof value !== "string" || !value.startsWith("/") || value.length > 500 || /[\\\s\u0000-\u001f]/.test(value)) return fallback;
+export function localPath(value: unknown, fallback = "/"): string {
+  if (typeof value !== "string" || !value.startsWith("/") || value.length > 2000 || /[\\\s\u0000-\u001f]/.test(value)) return fallback;
   const url = new URL(value, "https://local.invalid");
-  return url.host === "local.invalid" && !value.startsWith("//") ? url.pathname + url.search + url.hash : fallback;
+  return url.host === "local.invalid" && !value.startsWith("//") && !url.pathname.startsWith("//")
+    ? url.pathname + url.search + url.hash
+    : fallback;
 }
 
 const positive = (value: unknown) => (typeof value === "string" && /^[1-9]\d{0,8}$/.test(value) ? Number(value) : null);
@@ -192,7 +213,9 @@ export function createApp(config: Config, store: Store, account?: Account) {
   };
 
   basics(app, config);
-  app.notFound((c) => (c.req.path.startsWith("/api/") ? c.json({ error: "Not found" }, 404) : notFound(c)));
+  app.notFound((c) =>
+    c.req.path.startsWith("/api/") || c.req.path.startsWith("/.well-known/") ? c.json({ error: "Not found" }, 404) : notFound(c),
+  );
 
   asset(
     app,
@@ -302,6 +325,12 @@ export function createApp(config: Config, store: Store, account?: Account) {
       agentApi(config, store, (item, proposal) => emitWebhook("item.proposal_created", item, { proposal })),
     );
   }
+
+  mountOAuthPublic(app, config, store, allowIp);
+  app.route(
+    "/api/mcp",
+    mcpApi(config, store, (item, proposal) => emitWebhook("item.proposal_created", item, { proposal })),
+  );
 
   /** Swaps a one-time setup code for the keys, as lines for an env file, so they never pass through a chat. */
   app.post("/api/connect", async (c) => {
@@ -469,6 +498,73 @@ export function createApp(config: Config, store: Store, account?: Account) {
     return c.redirect("/", 303);
   });
 
+  // OAuth 2.1 consent for MCP apps (owners only, CSRF-protected)
+
+  app.get("/oauth/authorize", async (c) => {
+    const reqUrl = new URL(c.req.url);
+    const viewer = viewerOf(c);
+    if (!viewer) {
+      const next = localPath(reqUrl.pathname + reqUrl.search, "/inbox");
+      return c.redirect(`/sign-in?next=${encodeURIComponent(next)}`, 303);
+    }
+    if (!viewer.owner) {
+      return message(c, 403, "This inbox isn't yours", `${viewer.email} is not one of the owners.`, {
+        href: "/",
+        label: "See all ideas",
+      });
+    }
+    const result = await readAuthorizeAsk(store, reqUrl.searchParams, origin);
+    if (!result.ask) {
+      return message(
+        c,
+        400,
+        "This app can't connect",
+        result.problem,
+        result.back ? { href: result.back, label: "Back to the app" } : { href: "/settings", label: "Open settings" },
+      );
+    }
+    const csrf = seal(config.secret, {
+      purpose: "oauth_consent",
+      email: viewer.email,
+      clientId: result.ask.clientId,
+      redirectUri: result.ask.redirectUri,
+      codeChallenge: result.ask.codeChallenge,
+      state: result.ask.state ?? "",
+      exp: Math.floor(Date.now() / 1000) + 900,
+    } satisfies ConsentCsrf);
+    return render(c, <OAuthConsentPage page={pageOf(c)} ask={result.ask} {...receiver(result.ask.redirectUri)} csrf={csrf} />);
+  });
+
+  app.post("/oauth/authorize", async (c) => {
+    const viewer = viewerOf(c);
+    if (!viewer) return c.redirect("/sign-in", 303);
+    if (!viewer.owner) return message(c, 403, "This inbox isn't yours", `${viewer.email} is not one of the owners.`);
+    const params = new URLSearchParams(await c.req.text());
+    const token = unseal<ConsentCsrf>(config.secret, params.get("csrf") ?? undefined);
+    const result = await readAuthorizeAsk(store, params, origin);
+    if (
+      !result.ask ||
+      !token ||
+      token.purpose !== "oauth_consent" ||
+      token.email !== viewer.email ||
+      token.clientId !== result.ask.clientId ||
+      token.redirectUri !== result.ask.redirectUri ||
+      token.codeChallenge !== result.ask.codeChallenge ||
+      token.state !== (result.ask.state ?? "")
+    ) {
+      return message(c, 400, "That approval expired", "Start connecting again from your app.", {
+        href: "/settings",
+        label: "Open settings",
+      });
+    }
+    const target =
+      params.get("decision") === "deny"
+        ? result.back
+        : await issueAuthorizationCode(store, result.ask, origin, viewer.email);
+    if (c.req.header("accept")?.includes("application/json")) return c.json({ url: target });
+    return c.redirect(target, 303);
+  });
+
   // The inbox. Everything below is for owners only.
 
   const ownersOnly: MiddlewareHandler<Env> = async (c, next) => {
@@ -479,7 +575,10 @@ export function createApp(config: Config, store: Store, account?: Account) {
   };
 
   const settings = async (c: Ctx, extra: { code?: string; form?: ProjectForm; webhookUrl?: string | null; error?: string } = {}, status: HttpStatus = 200) => {
-    const currentWebhook = extra.webhookUrl !== undefined ? extra.webhookUrl : await activeWebhookUrl();
+    const [currentWebhook, connectedApps] = await Promise.all([
+      extra.webhookUrl !== undefined ? Promise.resolve(extra.webhookUrl) : activeWebhookUrl(),
+      listConnectedApps(store),
+    ]);
     return render(
       c,
       <SettingsPage
@@ -490,6 +589,7 @@ export function createApp(config: Config, store: Store, account?: Account) {
         allowWebhooks={allowWebhooks}
         webhookUrl={currentWebhook}
         webhookSigningSecret={allowWebhooks ? webhookSecret(config) : undefined}
+        connectedApps={connectedApps}
         notice={noticeOf(c)}
         {...extra}
       />,
@@ -499,6 +599,10 @@ export function createApp(config: Config, store: Store, account?: Account) {
   app.use("/settings", ownersOnly);
   app.use("/settings/*", ownersOnly);
   app.get("/settings", (c) => settings(c));
+  app.post("/settings/apps/:id/revoke", async (c) => {
+    await revokeConnectedApp(store, c.req.param("id"));
+    return c.redirect("/settings?notice=revoked", 303);
+  });
   if (config.identityKey || config.agentKey) {
     app.post("/settings/code", async (c) => settings(c, { code: await store.createLink({ purpose: "connect", email: viewerOf(c)!.email, minutes: 60 }) }));
   }

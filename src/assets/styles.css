@@ -201,18 +201,20 @@ details .form { padding: 4px 20px 20px; }
 .settings > section > p { margin: -4px 0 14px; color: var(--text-secondary); }
 .copy { position: relative; padding: 16px; border-radius: var(--radius-control); background: var(--surface-muted); }
 .copy pre { margin: 0 0 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
-.places { display: grid; grid-template-columns: 216px minmax(0, 1fr); }
-.places > fieldset { display: grid; align-content: start; gap: 2px; padding: 12px; }
-.places label { position: relative; display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 12px; color: var(--text-secondary); font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color var(--fast), color var(--fast); }
-.places label:hover { color: var(--foreground); }
-.places label:has(:checked) { background: var(--surface-muted); color: var(--foreground); }
-.places label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
-.places input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
-.places > div { display: none; align-content: start; gap: 14px; min-width: 0; padding: 20px; border-top: 0; border-left: 1px solid var(--border-subtle); }
+.places, .clients { display: grid; grid-template-columns: 216px minmax(0, 1fr); }
+.places > fieldset, .clients > fieldset { display: grid; align-content: start; gap: 2px; padding: 12px; }
+.places label, .clients label { position: relative; display: flex; align-items: center; min-height: 44px; padding: 0 12px; border-radius: 12px; color: var(--text-secondary); font-size: 14px; font-weight: 500; cursor: pointer; transition: background-color var(--fast), color var(--fast); }
+.places label:hover, .clients label:hover { color: var(--foreground); }
+.places label:has(:checked), .clients label:has(:checked) { background: var(--surface-muted); color: var(--foreground); }
+.places label:has(:focus-visible), .clients label:has(:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+.places input, .clients input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.places > div, .clients > div { display: none; align-content: start; gap: 14px; min-width: 0; padding: 20px; border-top: 0; border-left: 1px solid var(--border-subtle); }
 .places:has([value="float"]:checked) > [data-place="float"], .places:has([value="inline"]:checked) > [data-place="inline"], .places:has([value="own"]:checked) > [data-place="own"], .places:has([value="moment"]:checked) > [data-place="moment"], .places:has([value="error"]:checked) > [data-place="error"] { display: grid; }
-.places > div > .button { justify-self: start; }
-.places p { color: var(--text-secondary); }
-@media (max-width: 640px) { .places { grid-template-columns: minmax(0, 1fr); } .places > div { border-left: 0; border-top: 1px solid var(--border-subtle); } }
+.clients:has([value="claude"]:checked) > [data-client="claude"], .clients:has([value="chatgpt"]:checked) > [data-client="chatgpt"], .clients:has([value="vscode"]:checked) > [data-client="vscode"], .clients:has([value="cursor"]:checked) > [data-client="cursor"], .clients:has([value="antigravity"]:checked) > [data-client="antigravity"], .clients:has([value="bearer"]:checked) > [data-client="bearer"] { display: grid; }
+.places > div > .button, .clients > div > .button { justify-self: start; }
+.places p, .clients p { color: var(--text-secondary); }
+.app-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; padding: 14px 20px; }
+@media (max-width: 640px) { .places, .clients { grid-template-columns: minmax(0, 1fr); } .places > div, .clients > div { border-left: 0; border-top: 1px solid var(--border-subtle); } }
 
 /* The hosted version's front page */
 .front { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 420px); gap: 48px 72px; align-items: center; }

@@ -112,7 +112,7 @@ export class Store {
   private screenshots: ScreenshotStore;
 
   constructor(
-    private sql: Sql,
+    readonly sql: Sql,
     readonly project: string = ONLY_PROJECT,
     screenshots?: ScreenshotStore,
   ) {
@@ -381,6 +381,32 @@ export class Store {
       where project_id = ${this.project} and merged_into is null
       order by 1 limit 50`;
     return rows.map((row) => row.label);
+  }
+
+  async summaryCounts(): Promise<{
+    byKind: Record<Kind, number>;
+    byStatus: Record<Status, number>;
+    openByKind: Record<Kind, number>;
+    awaitingApproval: number;
+  }> {
+    const rows = await this.sql<{ kind: Kind; status: Status; proposals: number; n: number }[]>`
+      select kind, status, count(*) filter (where proposal is not null)::int as proposals, count(*)::int as n
+      from frondback.items
+      where project_id = ${this.project} and confirmed and merged_into is null
+      group by kind, status`;
+    const byKind: Record<Kind, number> = { bug: 0, idea: 0, comment: 0 };
+    const byStatus: Record<Status, number> = { open: 0, planned: 0, in_progress: 0, done: 0, declined: 0 };
+    const openByKind: Record<Kind, number> = { bug: 0, idea: 0, comment: 0 };
+    let awaitingApproval = 0;
+    for (const row of rows) {
+      byKind[row.kind] += row.n;
+      byStatus[row.status] += row.n;
+      if (row.status === "open" || row.status === "planned" || row.status === "in_progress") {
+        openByKind[row.kind] += row.n;
+      }
+      awaitingApproval += row.proposals;
+    }
+    return { byKind, byStatus, openByKind, awaitingApproval };
   }
 
   async item(number: number): Promise<Item | null> {

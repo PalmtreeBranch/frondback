@@ -17,8 +17,29 @@ document.addEventListener("click", async (event) => {
   if (example === "error") window.Frondback?.ask({ id: "example", error: new Error("Example error from the settings page"), force: true });
 });
 
-// Votes without a page load. The form still works on its own.
+// Forms that redirect to an external app or checkout navigate via fetch so form-action 'self' stays strict.
 document.addEventListener("submit", async (event) => {
+  const redirectForm = event.target.closest("form[data-redirect]");
+  if (redirectForm) {
+    event.preventDefault();
+    const submitter = event.submitter;
+    const data = new FormData(redirectForm);
+    if (submitter?.name) data.set(submitter.name, submitter.value);
+    if (submitter) submitter.disabled = true;
+    try {
+      const response = await fetch(redirectForm.action, {
+        method: "POST",
+        headers: { accept: "application/json" },
+        body: new URLSearchParams(data),
+      });
+      const body = await response.json().catch(() => null);
+      if (body?.url) return void location.assign(body.url);
+    } catch {}
+    if (submitter) submitter.disabled = false;
+    return;
+  }
+
+  // Votes without a page load. The form still works on its own.
   const form = event.target.closest(".vote");
   if (!form) return;
   event.preventDefault();

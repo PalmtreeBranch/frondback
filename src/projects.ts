@@ -204,6 +204,9 @@ export class Projects {
         custom_domain = ${input.customDomain === undefined ? this.sql`custom_domain` : input.customDomain},
         updated_at = clock_timestamp()
       where id = ${id}`;
+    await this.sql`
+      delete from frondback.oauth_grants
+      where project_id = ${id} and not (owner_email = any (${input.ownerEmails}))`;
   }
 
   async setWebhook(id: string, webhookUrl: string | null) {
